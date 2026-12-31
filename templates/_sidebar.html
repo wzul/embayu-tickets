@@ -1,40 +1,59 @@
-<aside class="sidebar">
-  <div class="side-group">
-    <div class="side-h">Status</div>
-    <a class="side-item {% if active == 'mail' and f == 'all' %}on{% endif %}" href="/?f=all">All mail <span class="n">{{ all_count }}</span></a>
-    <a class="side-item {% if active == 'mail' and f == 'wait' %}on{% endif %}" href="/?f=wait">Unanswered <span class="n">{{ open_count }}</span></a>
-    <a class="side-item {% if active == 'mail' and f == 'late' %}on{% endif %}" href="/?f=late">Overdue <span class="n">{{ late_count }}</span></a>
-    <a class="side-item {% if active == 'mail' and f == 'done' %}on{% endif %}" href="/?f=done">Replied <span class="n">{{ replied_count }}</span></a>
-    <a class="side-item {% if active == 'mail' and f == 'closed' %}on{% endif %}" href="/?f=closed">Closed <span class="n">{{ closed_count }}</span></a>
+<div class="scrim" id="drawer-scrim"></div>
+<aside class="drawer" id="drawer" aria-label="Main navigation">
+  <div class="drawer-profile">
+    <div class="avatar lg">{{ user_name[:1]|upper }}</div>
+    <div class="drawer-who">
+      <div class="who">{{ user_name }}</div>
+      <div class="meta">{{ user_email }}</div>
+    </div>
   </div>
 
-  {% if all_tags|length > 0 %}
-  <div class="side-group">
-    <div class="side-h">Tags</div>
-    {% for tg in all_tags %}
-    <a class="side-item {% if active == 'mail' and tag_sel == tg[0] %}on{% endif %}" href="/?tag={{ tg[0]|urlq }}">{{ tg[0] }} <span class="n">{{ tg[1] }}</span></a>
-    {% endfor %}
-    {% if active == 'mail' and tag_sel %}<a class="side-clear" href="/?f={{ f }}">Clear tag filter</a>{% endif %}
-  </div>
-  {% endif %}
+  <nav class="drawer-scroll">
+    <div class="nav-group">
+      <div class="side-h">Mail</div>
+      <a class="nav-item {% if active == 'mail' and f == 'all' %}on{% endif %}" href="/?f=all"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M4 13h4l2 3h4l2-3h4"/></svg><span class="lbl">All mail</span><span class="n">{{ all_count }}</span></a>
+      <a class="nav-item {% if active == 'mail' and f == 'wait' %}on{% endif %}" href="/?f=wait"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg><span class="lbl">Unanswered</span><span class="n">{{ open_count }}</span></a>
+      <a class="nav-item {% if active == 'mail' and f == 'late' %}on{% endif %}" href="/?f=late"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg><span class="lbl">Overdue</span><span class="n">{{ late_count }}</span></a>
+      <a class="nav-item {% if active == 'mail' and f == 'done' %}on{% endif %}" href="/?f=done"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m8.5 12 2.4 2.4 4.6-5"/></svg><span class="lbl">Replied</span><span class="n">{{ replied_count }}</span></a>
+      <a class="nav-item {% if active == 'mail' and f == 'closed' %}on{% endif %}" href="/?f=closed"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="4" rx="1"/><path d="M6 9v9h12V9"/><path d="M10 13h4"/></svg><span class="lbl">Closed</span><span class="n">{{ closed_count }}</span></a>
+    </div>
 
-  <div class="side-group">
-    <div class="side-h">Date</div>
-    <a class="side-item {% if active == 'mail' and from == today and to == today %}on{% endif %}" href="/?from={{ today }}&to={{ today }}">Today</a>
-    <a class="side-item {% if active == 'mail' and from == quick_7 %}on{% endif %}" href="/?from={{ quick_7 }}&to={{ today }}">Last 7 days</a>
-    <a class="side-item {% if active == 'mail' and from == quick_30 %}on{% endif %}" href="/?from={{ quick_30 }}&to={{ today }}">Last 30 days</a>
-    <form class="side-dates" method="get" action="/">
-      {% if f %}<input type="hidden" name="f" value="{{ f }}">{% endif %}
-      {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
-      {% if tag_sel %}<input type="hidden" name="tag" value="{{ tag_sel }}">{% endif %}
-      <label class="date-label" for="f-from">From</label>
-      <input id="f-from" type="date" name="from" value="{{ from }}">
-      <label class="date-label" for="f-to">To</label>
-      <input id="f-to" type="date" name="to" value="{{ to }}">
-      <button type="submit" class="btn-tiny">Apply</button>
-    </form>
-    {% if active == 'mail' and (q or from or to or tag_sel) %}<a class="side-clear" href="/">Clear all filters</a>{% endif %}
-  </div>
+    {% if all_tags|length > 0 %}
+    <div class="nav-group">
+      <div class="side-h">Tags</div>
+      {% for tg in all_tags %}
+      <a class="nav-item {% if active == 'mail' and tag_sel == tg[0] %}on{% endif %}" href="/?tag={{ tg[0]|urlq }}"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12V5h7l9 9-7 7z"/><circle cx="8" cy="8" r="1.2"/></svg><span class="lbl">{{ tg[0] }}</span><span class="n">{{ tg[1] }}</span></a>
+      {% endfor %}
+      {% if active == 'mail' and tag_sel %}<a class="side-clear" href="/?f={{ f }}">Clear tag filter</a>{% endif %}
+    </div>
+    {% endif %}
 
-  <div class="side-foot"><a href="/account"><!--email_off-->{{ user_name }}<!--/email_off--></a><br><a href="/account" class="side-account">Account settings</a></div>
+    <div class="nav-group">
+      <div class="side-h">Date</div>
+      <a class="nav-item {% if active == 'mail' and from == today and to == today %}on{% endif %}" href="/?from={{ today }}&to={{ today }}"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="6" width="16" height="14" rx="2"/><path d="M8 4v4M16 4v4M4 11h16"/></svg><span class="lbl">Today</span></a>
+      <a class="nav-item {% if active == 'mail' and from == quick_7 %}on{% endif %}" href="/?from={{ quick_7 }}&to={{ today }}"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="6" width="16" height="14" rx="2"/><path d="M8 4v4M16 4v4M4 11h16"/></svg><span class="lbl">Last 7 days</span></a>
+      <a class="nav-item {% if active == 'mail' and from == quick_30 %}on{% endif %}" href="/?from={{ quick_30 }}&to={{ today }}"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="6" width="16" height="14" rx="2"/><path d="M8 4v4M16 4v4M4 11h16"/></svg><span class="lbl">Last 30 days</span></a>
+      <form class="side-dates" method="get" action="/">
+        {% if f %}<input type="hidden" name="f" value="{{ f }}">{% endif %}
+        {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+        {% if tag_sel %}<input type="hidden" name="tag" value="{{ tag_sel }}">{% endif %}
+        <label class="date-label" for="f-from">From</label>
+        <input id="f-from" type="date" name="from" value="{{ from }}">
+        <label class="date-label" for="f-to">To</label>
+        <input id="f-to" type="date" name="to" value="{{ to }}">
+        <button type="submit" class="btn-tiny">Apply</button>
+      </form>
+      {% if active == 'mail' and (q or from or to or tag_sel) %}<a class="side-clear" href="/">Clear all filters</a>{% endif %}
+    </div>
+
+    <div class="nav-group">
+      <div class="side-h">Views</div>
+      <a class="nav-item {% if active == 'summary' %}on{% endif %}" href="/ringkasan"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h9l3 3v13H6z"/><path d="M9 12h6M9 15h6M9 9h3"/></svg><span class="lbl">Daily summary</span></a>
+      <a class="nav-item {% if active == 'report' %}on{% endif %}" href="/laporan"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19V5M5 19h14"/><path d="M9 16v-4M13 16V8M17 16v-6"/></svg><span class="lbl">Monthly report</span></a>
+      <a class="nav-item {% if active == 'mcp' %}on{% endif %}" href="/mcp-info"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.2 11.2 15.8 7M8.2 12.8l7.6 4.2"/></svg><span class="lbl">MCP access</span></a>
+      {% if user_is_admin %}<a class="nav-item {% if active == 'members' %}on{% endif %}" href="/members"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="9" r="3"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6S14 16 14.6 19"/><path d="M16 7.5a2.7 2.7 0 1 1 0 5.2M17 14.6c1.9.4 3.1 1.8 3.6 4.4"/></svg><span class="lbl">JMB members</span></a>{% endif %}
+      <a class="nav-item {% if active == 'account' %}on{% endif %}" href="/account"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.4"/><path d="M5 20c.8-3.6 3.5-5.5 7-5.5s6.2 1.9 7 5.5"/></svg><span class="lbl">My account</span></a>
+      <a class="nav-item" href="/logout"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5H6v14h4"/><path d="M14 8l4 4-4 4M18 12H9"/></svg><span class="lbl">Log out</span></a>
+    </div>
+  </nav>
 </aside>

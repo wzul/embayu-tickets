@@ -38,8 +38,10 @@ still waiting, how long they have waited, and how fast replies go out.
   access/refresh tokens and a connected-apps list with revoke.
 - **Password reset & email sign-in codes** — `/forgot` sends a 30-minute reset link; `/login-code`
   sends a 6-digit one-time code (10 minutes). Both use the built-in mailer.
-- **Live search & shared app shell** — debounced search-as-you-type updates only the list pane;
-  every page lives in the same shell (top bar + sidebar, horizontal filter chips on mobile).
+- **Material-style navigation drawer** — hamburger app bar toggles a left navigation drawer
+  (icons, active pill, counts) on every page; state persists in localStorage. On phones the drawer
+  slides over the content with a scrim.
+- **Live search** — debounced search-as-you-type updates only the list pane.
 - **STARTTLS inbound mail** — built-in SMTP server with opportunistic TLS (self-signed
   certificate), accepting mail only for the configured tracker address.
 - **Single Rust binary** — axum + sqlx (MySQL) + minijinja templates; no JavaScript framework,

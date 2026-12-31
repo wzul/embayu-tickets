@@ -1,4 +1,7 @@
 <header class="topbar">
+  <button type="button" class="icon-btn" id="drawer-toggle" aria-label="Open or close menu" aria-controls="drawer" aria-expanded="true">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
   <a class="brand" href="/" aria-label="Embayu Condominium">
       <svg class="embayu-mark" viewBox="0 0 64 64" role="img" aria-hidden="true" focusable="false">
         <rect x="5" y="24" width="14" height="26" rx="1.4" fill="#3b5a74"/>
@@ -16,14 +19,8 @@
     {% if to %}<input type="hidden" name="to" value="{{ to }}">{% endif %}
     {% if tag_sel %}<input type="hidden" name="tag" value="{{ tag_sel }}">{% endif %}
     {% if sel %}<input type="hidden" name="sel" value="{{ sel }}">{% endif %}
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <input id="search-input" type="search" name="q" value="{{ q }}" placeholder="Search sender, subject or email…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-bwignore="true" data-1p-ignore="true" data-lpignore="true" aria-label="Search emails">
   </form>
-  <nav class="toplinks">
-    <a href="/ringkasan" {% if active == "summary" %}class="on"{% endif %}>Daily summary</a>
-    <a href="/laporan" {% if active == "report" %}class="on"{% endif %}>Monthly report</a>
-    <a href="/mcp-info" {% if active == "mcp" %}class="on"{% endif %}>MCP</a>
-    {% if user_is_admin %}<a href="/members" {% if active == "members" %}class="on"{% endif %}>Members</a>{% endif %}
-    <a href="/logout">Log out</a>
-  </nav>
+  <a class="avatar-btn" href="/account" title="{{ user_name }} — account settings" aria-label="Account settings">{{ user_name[:1]|upper }}</a>
 </header>

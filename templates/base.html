@@ -11,7 +11,20 @@
 {% block body %}{% endblock %}
 <script>
 (function(){
-  let timer = null, again = false, pendingTimer = null;
+  let timer = null, again = false, pendingTimer = null, mobileOpen = false;
+  function isMobile(){ return window.matchMedia('(max-width:900px)').matches; }
+  function applyDrawer(){
+    const app = document.querySelector('.app'); if(!app) return;
+    if(isMobile()){
+      app.classList.remove('drawer-closed');
+      app.classList.toggle('drawer-open-mobile', mobileOpen);
+    } else {
+      app.classList.remove('drawer-open-mobile');
+      app.classList.toggle('drawer-closed', localStorage.getItem('eb_drawer') === 'closed');
+    }
+    const btn = document.getElementById('drawer-toggle');
+    if(btn) btn.setAttribute('aria-expanded', String(isMobile() ? mobileOpen : !app.classList.contains('drawer-closed')));
+  }
   function schedule(){ if(timer){ again = true; return; } timer = setTimeout(refresh, 260); }
   async function refresh(){
     timer = null;
@@ -44,6 +57,7 @@
       if(doc.title) document.title = doc.title;
       if(push){ try{ history.pushState({}, '', res.url || url); }catch(e){} }
       window.scrollTo(0, keepScroll ? sy : 0);
+      applyDrawer();
       setupPending();
     }catch(e){ location.href = url; }
   }
@@ -84,6 +98,7 @@
       cur.replaceWith(fresh);
       if(doc.title) document.title = doc.title;
       try{ history.replaceState({}, '', res.url || action); }catch(err){}
+      applyDrawer();
       setupPending();
     }catch(err){ try{ f.submit(); }catch(e2){} }
   });
@@ -124,6 +139,17 @@
     if(e.key === 'Enter' && e.target && e.target.id === 'search-input'){ e.preventDefault(); }
   });
 
+  document.addEventListener('click', function(e){
+    const toggle = e.target.closest && e.target.closest('#drawer-toggle');
+    if(toggle){
+      if(isMobile()){ mobileOpen = !mobileOpen; }
+      else { localStorage.setItem('eb_drawer', localStorage.getItem('eb_drawer') === 'closed' ? 'open' : 'closed'); }
+      applyDrawer(); return;
+    }
+    if(e.target.closest && e.target.closest('#drawer-scrim')){ mobileOpen = false; applyDrawer(); return; }
+    if(isMobile() && e.target.closest && e.target.closest('.drawer a')){ mobileOpen = false; applyDrawer(); }
+  });
+  window.addEventListener('resize', applyDrawer);
   function setupPending(){
     if(pendingTimer){ clearInterval(pendingTimer); pendingTimer = null; }
     if(document.querySelector('[data-pending="1"]')){
@@ -142,6 +168,7 @@
     }catch(e){ setTimeout(connect, 5000); }
   }
   connect();
+  applyDrawer();
   setupPending();
 })();
 </script>
