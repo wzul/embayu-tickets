@@ -24,6 +24,10 @@ still waiting, how long they have waited, and how fast replies go out.
   account marks the ticket Replied. Repeated reports can be merged into one ticket ("Merge
   duplicate") from the reader or via MCP `merge_tickets` — messages, comments, attachments and
   tags move to the target and an audit comment records it.
+- **Quoted replies are trimmed automatically.** Gmail (`On … wrote:`), Malay (`Pada … menulis:`),
+-  Outlook (`From:/Sent:/To:` header blocks, `-----Original Message-----`) and `>` quote blocks are
+-  hidden from the message body; the original stays one tap away under "Show quoted text (N lines)".
+-  Only the fresh reply is used in the UI and MCP responses; raw email is still stored in the database.
 - **Merge picker built for scale:** the reader's ⋯ menu searches duplicates live via
   `GET /merge-targets?q=…&exclude=<id>` — at most 8 results, same-sender duplicates ranked first,
   backed by a MySQL FULLTEXT index on subject/sender name/sender email plus `#id` lookup. Merging

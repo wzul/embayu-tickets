@@ -1598,7 +1598,106 @@ struct MsgView {
     when_text: String,
     from_text: String,
     body: String,
+    quoted: Option<String>,
+    quoted_lines: usize,
     attachments: Vec<AttView>,
+}
+
+/// Split an email body into the fresh reply text and the quoted history that
+/// Gmail / Outlook / Apple Mail / mobile clients append below it.
+pub fn split_quoted_body(body: &str) -> (String, Option<String>) {
+    let lines: Vec<&str> = body.lines().collect();
+    if lines.is_empty() {
+        return (String::new(), None);
+    }
+    let is_attr = |i: usize| -> bool {
+        let t = lines[i].trim();
+        let low = t.to_lowercase();
+        let starts = low.starts_with("on ") || low.starts_with("pada ");
+        if starts && low.contains("wrote:") {
+            return true;
+        }
+        if starts && low.ends_with("menulis:") {
+            return true;
+        }
+        if starts {
+            if let Some(nx) = lines.get(i + 1) {
+                let nl = nx.trim().to_lowercase();
+                if nl.ends_with("wrote:") || nl.ends_with("menulis:") {
+                    return true;
+                }
+            }
+        }
+        low.ends_with("menulis:") && (low.starts_with("pada ") || low.contains(" pada "))
+    };
+    let mut cut: Option<usize> = None;
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        let low = t.to_lowercase();
+        if t.starts_with('>') {
+            let prev_blank = i == 0 || lines[i - 1].trim().is_empty();
+            if prev_blank {
+                cut = Some(i);
+                break;
+            }
+            continue;
+        }
+        if is_attr(i) {
+            cut = Some(i);
+            break;
+        }
+        if low.starts_with("-----original message")
+            || low.starts_with("---- original message")
+            || low.starts_with("----- original message")
+            || low.starts_with("begin forwarded message")
+        {
+            cut = Some(i);
+            break;
+        }
+        // Outlook style header block
+        if low.starts_with("from:") && i + 1 < lines.len() {
+            let end = (i + 6).min(lines.len());
+            let ahead: Vec<String> = lines[i + 1..end]
+                .iter()
+                .map(|x| x.trim().to_lowercase())
+                .collect();
+            let has_sent = ahead
+                .iter()
+                .any(|x| x.starts_with("sent:") || x.starts_with("date:") || x.starts_with("dihantar:"));
+            let has_to = ahead
+                .iter()
+                .any(|x| x.starts_with("to:") || x.starts_with("kepada:"));
+            if has_sent && has_to {
+                cut = Some(i);
+                break;
+            }
+        }
+        // ______ / ------ separator before an original message
+        if t.len() >= 10 && t.chars().all(|c| c == '_' || c == '-') {
+            if let Some(nx) = lines.get(i + 1) {
+                let nl = nx.trim().to_lowercase();
+                if nl.starts_with("from:") || nl.starts_with("-----original") || nl.starts_with("sent:") {
+                    cut = Some(i);
+                    break;
+                }
+            }
+        }
+    }
+    let Some(cut) = cut else {
+        return (body.trim_end().to_string(), None);
+    };
+    let main = lines[..cut].join("
+").trim_end().to_string();
+    if main.trim().is_empty() {
+        return (body.trim_end().to_string(), None);
+    }
+    let quoted = lines[cut..].join("
+").trim().to_string();
+    if quoted.is_empty() {
+        (main, None)
+    } else {
+        (main, Some(quoted))
+    }
 }
 
 #[derive(Serialize)]
@@ -1853,12 +1952,16 @@ async fn build_reader(
                 size_text: fmt_size(a.get("size_bytes")),
             });
         }
+        let (body_main, quoted) = split_quoted_body(&body);
+        let quoted_lines = quoted.as_deref().map(|q| q.lines().count()).unwrap_or(0);
         messages.push(MsgView {
             cls: if is_out { "out".into() } else { "in".into() },
             label: if is_out { "Reply".into() } else { "Received".into() },
             when_text: fmt_when(when),
             from_text,
-            body,
+            body: body_main,
+            quoted,
+            quoted_lines,
             attachments,
         });
     }
@@ -3701,12 +3804,15 @@ async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value, actor: &
                     })
                     .collect();
                 let when: NaiveDateTime = m.get("received_at");
+                let raw_body: String = m.get::<Option<String>, _>("body_text").unwrap_or_default();
+                let (msg_body, msg_quoted) = split_quoted_body(&raw_body);
                 msgs.push(serde_json::json!({
                     "direction": m.get::<String, _>("direction"),
                     "from": m.get::<Option<String>, _>("from_addr").unwrap_or_default(),
                     "from_name": m.get::<Option<String>, _>("from_name"),
                     "received_at": myt(when).format("%Y-%m-%d %H:%M").to_string(),
-                    "body": m.get::<Option<String>, _>("body_text").unwrap_or_default(),
+                    "body": msg_body,
+                    "quoted_text": msg_quoted,
                     "attachments": atts
                 }));
             }

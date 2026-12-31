@@ -123,6 +123,12 @@
           </div>
           <div class="mail-from">From: <!--email_off-->{{ m.from_text }}<!--/email_off--></div>
           <pre class="mail-body"><!--email_off-->{{ m.body }}<!--/email_off--></pre>
+          {% if m.quoted %}
+          <details class="quoted-toggle">
+            <summary>Show quoted text ({{ m.quoted_lines }} lines)</summary>
+            <pre class="mail-quoted"><!--email_off-->{{ m.quoted }}<!--/email_off--></pre>
+          </details>
+          {% endif %}
           {% if m.attachments|length > 0 %}
           <div class="att-list">
             {% for a in m.attachments %}

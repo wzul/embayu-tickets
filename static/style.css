@@ -589,3 +589,14 @@ body{background:var(--bg);color:var(--ink)}
 .merge-label{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:2px 0 -2px}
 .merge-opt.sel{border-color:var(--teal);background:#e3f2f6;box-shadow:inset 3px 0 0 var(--teal)}
 .merge-badge.sel{background:var(--teal);color:#fff;margin-left:6px}
+
+/* auto-trimmed quoted replies */
+.quoted-toggle{margin:0 14px 14px}
+.quoted-toggle summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--muted);list-style:none;
+  display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:#f7f9fb}
+.quoted-toggle summary::-webkit-details-marker{display:none}
+.quoted-toggle summary::before{content:"▸";font-size:10px}
+.quoted-toggle[open] summary::before{content:"▾"}
+.quoted-toggle[open] summary{margin-bottom:8px;color:var(--green);border-color:#c7d8e4;background:var(--green-soft)}
+.mail-quoted{margin:0;padding:10px 12px;border-left:3px solid var(--line);background:#fafbfc;color:var(--muted);
+  font-size:12.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;border-radius:0 8px 8px 0;font-family:inherit}
