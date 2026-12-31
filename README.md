@@ -18,7 +18,7 @@ still waiting, how long they have waited, and how fast replies go out.
 - **Overdue flag in business days** — skips weekends and Malaysian federal + Selangor public
   holidays (2026–2027 incl. replacement days); configurable threshold.
 - **Attachments** — files in resident emails and replies are stored with the ticket and
-  downloadable from the reading pane (15 MB per file limit).
+  downloadable from the reading pane (up to 25 MB per file — matching Gmail's attachment limit; up to 50 MB per incoming message).
 - **JMB comments** — every member has their own login, can comment on any ticket and sees all
   other members' comments. Admins add members from the Members page.
 - **Live updates over WebSocket** — new mail, replies, comments, tags and status changes push

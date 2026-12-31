@@ -1,6 +1,11 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Gmail personal accounts: 25 MB sending limit (attachments), ~50 MB receive limit.
+/// We accept up to 50 MB per raw SMTP message and keep attachments up to 25 MB each.
+const MAX_MESSAGE_BYTES: usize = 50 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
@@ -594,7 +599,7 @@ fn collect_attachments(p: &mailparse::ParsedMail, out: &mut Vec<ParsedAttachment
         Ok(b) => b,
         Err(_) => return,
     };
-    if data.is_empty() || data.len() > 15 * 1024 * 1024 {
+    if data.is_empty() || data.len() > MAX_ATTACHMENT_BYTES {
         return;
     }
     let filename: String = filename
@@ -978,10 +983,10 @@ async fn smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
         let up = cmd.to_uppercase();
         if up.starts_with("EHLO") || up.starts_with("HELO") {
             if allow_starttls {
-                r.send(b"250-ticket.embayu.com.my\r\n250-SIZE 26214400\r\n250-8BITMIME\r\n250 STARTTLS\r\n")
+                r.send(b"250-ticket.embayu.com.my\r\n250-SIZE 52428800\r\n250-8BITMIME\r\n250 STARTTLS\r\n")
                     .await?;
             } else {
-                r.send(b"250-ticket.embayu.com.my\r\n250-SIZE 26214400\r\n250 8BITMIME\r\n")
+                r.send(b"250-ticket.embayu.com.my\r\n250-SIZE 52428800\r\n250 8BITMIME\r\n")
                     .await?;
             }
         } else if up.starts_with("MAIL FROM") {
@@ -1023,7 +1028,7 @@ async fn smtp_dialog<S: AsyncRead + AsyncWrite + Unpin>(
                     break;
                 }
                 let sl: &[u8] = if l.starts_with(b"..") { &l[1..] } else { &l[..] };
-                if raw.len() + sl.len() > 26_214_400 {
+                if raw.len() + sl.len() > MAX_MESSAGE_BYTES {
                     too_big = true;
                 } else if !too_big {
                     raw.extend_from_slice(sl);
