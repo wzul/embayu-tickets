@@ -2360,6 +2360,17 @@ struct MergeTargetQuery {
     exclude: Option<i64>,
 }
 
+fn ft_tokens(q: &str) -> Vec<String> {
+    q.split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+                .collect::<String>()
+        })
+        .filter(|w| w.chars().count() >= 2)
+        .collect()
+}
+
 async fn merge_targets(
     State(app): State<App>,
     _user: AuthUser,
@@ -2367,38 +2378,223 @@ async fn merge_targets(
 ) -> Response {
     let query = q.q.unwrap_or_default().trim().to_string();
     let exclude = q.exclude.unwrap_or(0);
-    let rows = if query.is_empty() {
-        sqlx::query("SELECT id, sender_name, subject, received_at FROM tickets WHERE id <> ? ORDER BY received_at DESC LIMIT 8")
-            .bind(exclude)
-            .fetch_all(&app.db)
-            .await
-            .unwrap_or_default()
-    } else {
-        let like = format!("%{}%", query.replace('%', ""));
-        let num = query.trim_start_matches('#').trim().parse::<i64>().ok();
-        sqlx::query("SELECT id, sender_name, subject, received_at FROM tickets WHERE id <> ? AND (sender_name LIKE ? OR sender_email LIKE ? OR subject LIKE ? OR id = ?) ORDER BY received_at DESC LIMIT 8")
-            .bind(exclude)
-            .bind(&like)
-            .bind(&like)
-            .bind(&like)
-            .bind(num.unwrap_or(-1))
-            .fetch_all(&app.db)
-            .await
-            .unwrap_or_default()
+    let mut rows: Vec<sqlx::mysql::MySqlRow> = Vec::new();
+    let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut exact_id: Option<i64> = None;
+
+    // who is the source ticket (to prioritise same-sender duplicates)
+    let src_sender: Option<String> = sqlx::query_scalar("SELECT sender_email FROM tickets WHERE id = ?")
+        .bind(exclude)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let src_sender = src_sender.unwrap_or_default();
+
+    let mut push = |r: sqlx::mysql::MySqlRow, rows: &mut Vec<sqlx::mysql::MySqlRow>, seen: &mut std::collections::HashSet<i64>| {
+        let i: i64 = r.get("id");
+        if seen.insert(i) {
+            rows.push(r);
+        }
     };
+
+    if query.is_empty() {
+        // same sender first (most duplicates are repeat emails from one person)
+        if !src_sender.is_empty() {
+            if let Ok(rs) = sqlx::query(
+                "SELECT id, sender_name, sender_email, subject, received_at, status FROM tickets WHERE sender_email = ? AND id <> ? ORDER BY received_at DESC LIMIT 5",
+            )
+            .bind(&src_sender)
+            .bind(exclude)
+            .fetch_all(&app.db)
+            .await
+            {
+                for r in rs {
+                    push(r, &mut rows, &mut seen);
+                }
+            }
+        }
+        if rows.len() < 8 {
+            if let Ok(rs) = sqlx::query(
+                "SELECT id, sender_name, sender_email, subject, received_at, status FROM tickets WHERE id <> ? ORDER BY received_at DESC LIMIT 12",
+            )
+            .bind(exclude)
+            .fetch_all(&app.db)
+            .await
+            {
+                for r in rs {
+                    if rows.len() >= 8 {
+                        break;
+                    }
+                    push(r, &mut rows, &mut seen);
+                }
+            }
+        }
+    } else {
+        let num = query.trim_start_matches('#').trim().parse::<i64>().ok();
+        if let Some(n) = num {
+            if n > 0 && n != exclude {
+                if let Ok(Some(r)) = sqlx::query(
+                    "SELECT id, sender_name, sender_email, subject, received_at, status FROM tickets WHERE id = ?",
+                )
+                .bind(n)
+                .fetch_optional(&app.db)
+                .await
+                {
+                    exact_id = Some(n);
+                    push(r, &mut rows, &mut seen);
+                }
+            }
+        }
+        let tokens = ft_tokens(&query);
+        if tokens.len() >= 1 && query.chars().count() >= 3 {
+            // AND first (all words), falling back to OR when nothing matches
+            for joiner in ["+", ""] {
+                if rows.len() >= 8 {
+                    break;
+                }
+                let ftq = tokens
+                    .iter()
+                    .map(|t| format!("{joiner}{t}*"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let rs = sqlx::query(
+                    "SELECT id, sender_name, sender_email, subject, received_at, status FROM tickets WHERE id <> ? AND MATCH(subject, sender_name, sender_email) AGAINST (? IN BOOLEAN MODE) ORDER BY received_at DESC LIMIT 12",
+                )
+                .bind(exclude)
+                .bind(&ftq)
+                .fetch_all(&app.db)
+                .await
+                .unwrap_or_default();
+                if rs.is_empty() {
+                    continue;
+                }
+                // same-sender hits first, then newest
+                let mut sorted: Vec<sqlx::mysql::MySqlRow> = rs;
+                sorted.sort_by_key(|r| {
+                    let se: String = r.get("sender_email");
+                    let ts: NaiveDateTime = r.get("received_at");
+                    (se != src_sender, std::cmp::Reverse(ts))
+                });
+                for r in sorted {
+                    if rows.len() >= 8 {
+                        break;
+                    }
+                    push(r, &mut rows, &mut seen);
+                }
+                break;
+            }
+        } else if tokens.is_empty() {
+            // too short for fulltext: prefix search on the indexed sender email
+            if let Ok(rs) = sqlx::query(
+                "SELECT id, sender_name, sender_email, subject, received_at, status FROM tickets WHERE id <> ? AND sender_email LIKE CONCAT(?, '%') ORDER BY received_at DESC LIMIT 8",
+            )
+            .bind(exclude)
+            .bind(&query)
+            .fetch_all(&app.db)
+            .await
+            {
+                for r in rs {
+                    push(r, &mut rows, &mut seen);
+                }
+            }
+        }
+    }
+
+    rows.truncate(8);
     let out: Vec<serde_json::Value> = rows
         .iter()
         .map(|r| {
             let ts: NaiveDateTime = r.get("received_at");
+            let se: String = r.get("sender_email");
+            let id: i64 = r.get("id");
             serde_json::json!({
-                "id": r.get::<i64, _>("id"),
+                "id": id,
                 "sender": r.get::<String, _>("sender_name"),
                 "subject": r.get::<String, _>("subject"),
-                "date": myt(ts).format("%d %b %Y").to_string()
+                "date": myt(ts).format("%d %b %Y").to_string(),
+                "status": r.get::<String, _>("status"),
+                "same_sender": !src_sender.is_empty() && se.eq_ignore_ascii_case(&src_sender),
+                "exact": exact_id == Some(id)
             })
         })
         .collect();
-    json_response(StatusCode::OK, serde_json::json!({"results": out}))
+    let too_short = !query.is_empty()
+        && exact_id.is_none()
+        && (query.chars().count() < 3 || ft_tokens(&query).is_empty());
+    json_response(StatusCode::OK, serde_json::json!({"results": out, "too_short": too_short}))
+}
+
+
+#[allow(clippy::too_many_arguments)]
+async fn merge_move_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::MySql>,
+    id: i64,
+    target: i64,
+    src_subject: &str,
+    src_sender: &str,
+    src_status: &str,
+    src_received: NaiveDateTime,
+    dst_status: &str,
+    dst_received: NaiveDateTime,
+    user_email: &str,
+    user_name: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE messages SET ticket_id = ? WHERE ticket_id = ?")
+        .bind(target)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE attachments SET ticket_id = ? WHERE ticket_id = ?")
+        .bind(target)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE ticket_notes SET ticket_id = ? WHERE ticket_id = ?")
+        .bind(target)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("INSERT IGNORE INTO ticket_tags (ticket_id, tag_id) SELECT ?, tag_id FROM ticket_tags WHERE ticket_id = ?")
+        .bind(target)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM ticket_tags WHERE ticket_id = ?")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    let earliest = if src_received < dst_received { src_received } else { dst_received };
+    if src_status == "open" && dst_status != "open" {
+        sqlx::query("UPDATE tickets SET status = 'open', replied_at = NULL, closed_at = NULL, received_at = ? WHERE id = ?")
+            .bind(earliest)
+            .bind(target)
+            .execute(&mut **tx)
+            .await?;
+    } else {
+        sqlx::query("UPDATE tickets SET received_at = ? WHERE id = ?")
+            .bind(earliest)
+            .bind(target)
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query(
+        "INSERT INTO ticket_notes (ticket_id, author_email, author_name, body, created_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(target)
+    .bind(user_email)
+    .bind(user_name)
+    .bind(format!(
+        "Merged ticket #{id} ({src_sender} — {src_subject}) into this ticket."
+    ))
+    .bind(now_utc())
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("DELETE FROM tickets WHERE id = ?")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 async fn merge_ticket(
@@ -2411,19 +2607,24 @@ async fn merge_ticket(
     if target == id || target <= 0 {
         return Redirect::to(&format!("/?sel={id}")).into_response();
     }
-    let src = sqlx::query("SELECT sender_name, sender_email, subject, status, received_at FROM tickets WHERE id = ?")
+    let mut tx = match app.db.begin().await {
+        Ok(t) => t,
+        Err(_) => return Redirect::to(&format!("/?sel={id}")).into_response(),
+    };
+    let src = sqlx::query("SELECT sender_name, sender_email, subject, status, received_at FROM tickets WHERE id = ? FOR UPDATE")
         .bind(id)
-        .fetch_optional(&app.db)
+        .fetch_optional(&mut *tx)
         .await
         .ok()
         .flatten();
-    let dst = sqlx::query("SELECT subject, status, received_at FROM tickets WHERE id = ?")
+    let dst = sqlx::query("SELECT subject, status, received_at FROM tickets WHERE id = ? FOR UPDATE")
         .bind(target)
-        .fetch_optional(&app.db)
+        .fetch_optional(&mut *tx)
         .await
         .ok()
         .flatten();
     let (Some(src), Some(dst)) = (src, dst) else {
+        let _ = tx.rollback().await;
         return Redirect::to(&format!("/?sel={id}")).into_response();
     };
     let src_subject: String = src.get("subject");
@@ -2433,57 +2634,28 @@ async fn merge_ticket(
     let dst_status: String = dst.get("status");
     let dst_received: NaiveDateTime = dst.get("received_at");
 
-    let _ = sqlx::query("UPDATE messages SET ticket_id = ? WHERE ticket_id = ?")
-        .bind(target)
-        .bind(id)
-        .execute(&app.db)
-        .await;
-    let _ = sqlx::query("UPDATE attachments SET ticket_id = ? WHERE ticket_id = ?")
-        .bind(target)
-        .bind(id)
-        .execute(&app.db)
-        .await;
-    let _ = sqlx::query("UPDATE ticket_notes SET ticket_id = ? WHERE ticket_id = ?")
-        .bind(target)
-        .bind(id)
-        .execute(&app.db)
-        .await;
-    let _ = sqlx::query("INSERT IGNORE INTO ticket_tags (ticket_id, tag_id) SELECT ?, tag_id FROM ticket_tags WHERE ticket_id = ?")
-        .bind(target)
-        .bind(id)
-        .execute(&app.db)
-        .await;
-    let _ = sqlx::query("DELETE FROM ticket_tags WHERE ticket_id = ?")
-        .bind(id)
-        .execute(&app.db)
-        .await;
-    let earliest = if src_received < dst_received { src_received } else { dst_received };
-    if src_status == "open" && dst_status != "open" {
-        let _ = sqlx::query("UPDATE tickets SET status = 'open', replied_at = NULL, closed_at = NULL, received_at = ? WHERE id = ?")
-            .bind(earliest)
-            .bind(target)
-            .execute(&app.db)
-            .await;
-    } else {
-        let _ = sqlx::query("UPDATE tickets SET received_at = ? WHERE id = ?")
-            .bind(earliest)
-            .bind(target)
-            .execute(&app.db)
-            .await;
-    }
-    let _ = sqlx::query(
-        "INSERT INTO ticket_notes (ticket_id, author_email, author_name, body, created_at) VALUES (?, ?, ?, ?, ?)",
+    let done = merge_move_tx(
+        &mut tx,
+        id,
+        target,
+        &src_subject,
+        &src_sender,
+        &src_status,
+        src_received,
+        &dst_status,
+        dst_received,
+        &user.email,
+        &user.name,
     )
-    .bind(target)
-    .bind(&user.email)
-    .bind(&user.name)
-    .bind(format!(
-        "Merged ticket #{id} ({src_sender} — {src_subject}) into this ticket."
-    ))
-    .bind(now_utc())
-    .execute(&app.db)
     .await;
-    let _ = sqlx::query("DELETE FROM tickets WHERE id = ?").bind(id).execute(&app.db).await;
+
+    if done.is_err() {
+        let _ = tx.rollback().await;
+        return Redirect::to(&format!("/?sel={id}")).into_response();
+    }
+    if tx.commit().await.is_err() {
+        return Redirect::to(&format!("/?sel={id}")).into_response();
+    }
     invalidate_summary(&app, src_received).await;
     invalidate_summary(&app, dst_received).await;
     invalidate_summary(&app, now_utc()).await;
@@ -4657,8 +4829,11 @@ async fn run_migrations(db: &MySqlPool) -> anyhow::Result<()> {
             replied_at DATETIME NULL,
             reply_message_id VARCHAR(255) NULL,
             UNIQUE KEY uq_tickets_mid (message_id),
+            closed_at DATETIME NULL,
             KEY idx_tickets_status (status),
-            KEY idx_tickets_sender (sender_email)
+            KEY idx_tickets_sender (sender_email),
+            KEY idx_tickets_received (received_at),
+            FULLTEXT KEY ft_tickets_search (subject, sender_name, sender_email)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
         "CREATE TABLE IF NOT EXISTS messages (
             id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -4771,6 +4946,27 @@ async fn run_migrations(db: &MySqlPool) -> anyhow::Result<()> {
     sqlx::query("ALTER TABLE tickets MODIFY COLUMN status ENUM('open','replied','closed') NOT NULL DEFAULT 'open'")
         .execute(db)
         .await?;
+    for (idx_name, ddl) in [
+        (
+            "idx_tickets_received",
+            "ALTER TABLE tickets ADD KEY idx_tickets_received (received_at)",
+        ),
+        (
+            "ft_tickets_search",
+            "ALTER TABLE tickets ADD FULLTEXT KEY ft_tickets_search (subject, sender_name, sender_email)",
+        ),
+    ] {
+        let has_idx: i64 = sqlx::query(
+            "SELECT COUNT(*) AS c FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'tickets' AND index_name = ?",
+        )
+        .bind(idx_name)
+        .fetch_one(db)
+        .await?
+        .get("c");
+        if has_idx == 0 {
+            let _ = sqlx::query(ddl).execute(db).await;
+        }
+    }
 
     let add_col = |col: &'static str, ddl: &'static str| async move {
         let _ = col;

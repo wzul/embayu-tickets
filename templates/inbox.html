@@ -104,6 +104,7 @@
               </form>
               <form method="post" action="/t/{{ ticket.id }}/merge" class="merge-form" data-confirm="Merge this ticket into the selected ticket? Its emails, comments, attachments and tags move to the target.">
                 <input type="hidden" name="into" value="">
+                <div class="merge-label">Merge duplicate into another ticket</div>
                 <input type="text" class="merge-q" placeholder="Merge into… search name, subject or #id" autocomplete="off" aria-label="Search ticket to merge into">
                 <div class="merge-results" role="listbox" aria-label="Matching tickets"></div>
                 <div class="merge-chosen"></div>

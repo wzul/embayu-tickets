@@ -581,3 +581,11 @@ body{background:var(--bg);color:var(--ink)}
   .member-form{max-width:100%}
   .mi-edit{padding:10px 4px}
 }
+
+.merge-badge{display:inline-block;margin-left:6px;font-size:10px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;
+  color:#2b4a63;background:#e6eef5;border-radius:999px;padding:1px 7px;vertical-align:middle}
+.merge-results-note{font-style:normal}
+
+.merge-label{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:2px 0 -2px}
+.merge-opt.sel{border-color:var(--teal);background:#e3f2f6;box-shadow:inset 3px 0 0 var(--teal)}
+.merge-badge.sel{background:var(--teal);color:#fff;margin-left:6px}

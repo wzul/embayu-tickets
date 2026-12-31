@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>{% block title %}Embayu Tickets{% endblock %}</title>
-<link rel="stylesheet" href="/static/style.css?v=9">
+<link rel="stylesheet" href="/static/style.css?v=11">
 </head>
 <body>
 {% block body %}{% endblock %}
@@ -153,34 +153,62 @@
     if(isMobile() && e.target.closest && e.target.closest('.drawer a')){ mobileOpen = false; applyDrawer(); }
   });
   window.addEventListener('resize', applyDrawer);
-  // ---- merge target search ----
-  let mergeTimer = null;
+  // ---- merge target search (scales to thousands: server returns max 8) ----
+  let mergeTimer = null, mergeCtrl = null, mergeSeq = 0;
+  function mergeNote(box, text){
+    const d = document.createElement('div'); d.className = 'merge-results-note'; d.textContent = text; box.appendChild(d);
+  }
+  function mergeClear(form){
+    form.querySelector('input[name=into]').value = '';
+    const chosen = form.querySelector('.merge-chosen');
+    chosen.textContent = ''; chosen.classList.remove('on');
+    const go = form.querySelector('.merge-go'); if(go) go.disabled = true;
+    form.querySelectorAll('.merge-opt.sel').forEach(function(x){ x.classList.remove('sel'); });
+  }
   async function mergeSearch(input){
-    const form = input.closest('form');
+    const form = input.closest('form'); if(!form) return;
     const exclude = (form.getAttribute('action') || '').split('/')[2] || '';
     const box = form.querySelector('.merge-results');
     const qv = input.value.trim();
+    const seq = ++mergeSeq;
+    if(mergeCtrl) mergeCtrl.abort();
+    mergeCtrl = new AbortController();
+    box.innerHTML = '';
+    mergeNote(box, 'Searching…');
     try{
-      const res = await fetch('/merge-targets?q=' + encodeURIComponent(qv) + '&exclude=' + encodeURIComponent(exclude), {headers:{'X-Live':'1'}});
-      if(!res.ok) return;
+      const res = await fetch('/merge-targets?q=' + encodeURIComponent(qv) + '&exclude=' + encodeURIComponent(exclude), {headers:{'X-Live':'1'}, signal: mergeCtrl.signal});
+      if(seq !== mergeSeq) return;
+      if(!res.ok){ box.innerHTML = ''; mergeNote(box, 'Search failed — try again.'); return; }
       const data = await res.json();
-      const list = data.results || [];
+      if(seq !== mergeSeq) return;
       box.innerHTML = '';
+      const list = data.results || [];
+      if(data.too_short) mergeNote(box, 'Type 3+ letters to search names and subjects.');
       if(!list.length){
-        const d = document.createElement('div');
-        d.className = 'merge-results-note';
-        d.textContent = qv ? 'No tickets match.' : 'No other tickets.';
-        box.appendChild(d);
+        if(!data.too_short) mergeNote(box, qv ? 'No tickets match.' : 'No other tickets.');
         return;
       }
       list.forEach(function(t){
         const btn = document.createElement('button');
-        btn.type = 'button'; btn.className = 'merge-opt';
-        btn.innerHTML = '<b>#' + t.id + '</b> · ' + t.sender + ' — ' + t.subject + ' <small>(' + t.date + ')</small>';
+        btn.type = 'button'; btn.className = 'merge-opt'; btn.setAttribute('role','option');
+        const strong = document.createElement('b'); strong.textContent = '#' + t.id;
+        btn.appendChild(strong);
+        btn.appendChild(document.createTextNode(' · ' + t.sender + ' — ' + t.subject + ' '));
+        const small = document.createElement('small'); small.textContent = '(' + t.date + ')';
+        btn.appendChild(small);
+        if(t.same_sender){
+          const badge = document.createElement('span'); badge.className = 'merge-badge'; badge.textContent = 'same sender';
+          btn.appendChild(badge);
+        }
         btn.addEventListener('click', function(){
           form.querySelector('input[name=into]').value = t.id;
-          box.querySelectorAll('.merge-opt').forEach(function(x){ x.classList.remove('sel'); });
-          btn.classList.add('sel');
+          box.querySelectorAll('.merge-opt').forEach(function(x){
+            x.classList.remove('sel'); x.setAttribute('aria-selected','false');
+            const old = x.querySelector('.merge-badge.sel'); if(old) old.remove();
+          });
+          btn.classList.add('sel'); btn.setAttribute('aria-selected','true');
+          const tick = document.createElement('span'); tick.className = 'merge-badge sel'; tick.textContent = '✓ selected';
+          btn.appendChild(tick);
           const chosen = form.querySelector('.merge-chosen');
           chosen.textContent = 'Merging into #' + t.id + ' — ' + t.sender + ': ' + t.subject;
           chosen.classList.add('on');
@@ -188,17 +216,32 @@
         });
         box.appendChild(btn);
       });
-    }catch(e){}
+    }catch(err){
+      if(err && err.name === 'AbortError') return;
+      if(seq === mergeSeq){ box.innerHTML = ''; mergeNote(box, 'Search failed — try again.'); }
+    }
   }
   document.addEventListener('input', function(e){
     if(!e.target || !e.target.classList || !e.target.classList.contains('merge-q')) return;
+    const form = e.target.closest('form'); if(form) mergeClear(form);
     clearTimeout(mergeTimer);
     const el = e.target;
-    mergeTimer = setTimeout(function(){ mergeSearch(el); }, 200);
+    mergeTimer = setTimeout(function(){ mergeSearch(el); }, 220);
   });
   document.addEventListener('focusin', function(e){
     if(e.target && e.target.classList && e.target.classList.contains('merge-q') && !e.target.value){
-      mergeSearch(e.target);
+      setTimeout(function(){ try{ e.target.scrollIntoView({block:'center'}); }catch(_){}; mergeSearch(e.target); }, 250);
+    }
+  });
+  document.addEventListener('keydown', function(e){
+    if(!e.target || !e.target.classList || !e.target.classList.contains('merge-q')) return;
+    if(e.key === 'Escape'){
+      const mm = e.target.closest('.more-menu'); if(mm) mm.removeAttribute('open');
+    }
+    if(e.key === 'Enter'){
+      const form = e.target.closest('form');
+      const first = form ? form.querySelector('.merge-opt') : null;
+      if(first){ e.preventDefault(); first.click(); }
     }
   });
   document.addEventListener('submit', function(e){
