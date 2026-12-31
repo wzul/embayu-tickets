@@ -1129,7 +1129,14 @@ async fn process_mail(app: &App, raw: &[u8]) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let is_out = m.from_addr == office_lower || m.cc.iter().any(|a| *a == own_lower);
+    let is_member: bool = sqlx::query("SELECT 1 FROM users WHERE email = ? LIMIT 1")
+        .bind(m.from_addr.to_lowercase())
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+    let is_out = m.from_addr == office_lower || m.cc.iter().any(|a| *a == own_lower) || is_member;
 
     if is_out {
         let mut ticket_id: Option<i64> = None;
@@ -1157,7 +1164,7 @@ async fn process_mail(app: &App, raw: &[u8]) -> anyhow::Result<()> {
             let mut candidates: Vec<(i64, String)> = Vec::new();
             for rcpt in &recipients {
                 let rows = sqlx::query(
-                    "SELECT id, subject FROM tickets WHERE status = 'open' AND sender_email = ? ORDER BY received_at DESC LIMIT 20",
+                    "SELECT id, subject FROM tickets WHERE status IN ('open','replied') AND sender_email = ? ORDER BY received_at DESC LIMIT 20",
                 )
                 .bind(rcpt)
                 .fetch_all(&app.db)
@@ -1222,6 +1229,78 @@ async fn process_mail(app: &App, raw: &[u8]) -> anyhow::Result<()> {
             println!("ingest: pendua Message-ID {mid}, dilangkau");
             return Ok(());
         }
+    }
+
+    // Inbound follow-up: try to attach to an existing ticket (thread refs, then sender + subject)
+    let mut follow_tid: Option<i64> = None;
+    for r in &m.refs {
+        if let Some(row) = sqlx::query(
+            "SELECT ticket_id FROM messages WHERE message_id = ? AND ticket_id IS NOT NULL LIMIT 1",
+        )
+        .bind(r)
+        .fetch_optional(&app.db)
+        .await?
+        {
+            follow_tid = Some(row.get::<i64, _>("ticket_id"));
+            break;
+        }
+    }
+    if follow_tid.is_none() {
+        let want = norm_subject(&m.subject);
+        let rows = sqlx::query(
+            "SELECT id, subject FROM tickets WHERE LOWER(sender_email) = ? AND status IN ('open','replied') AND received_at > ? ORDER BY received_at DESC LIMIT 25",
+        )
+        .bind(m.from_addr.to_lowercase())
+        .bind(now - chrono::Duration::days(120))
+        .fetch_all(&app.db)
+        .await?;
+        if let Some(row) = rows.iter().find(|r| norm_subject(&r.get::<String, _>("subject")) == want) {
+            follow_tid = Some(row.get::<i64, _>("id"));
+        }
+    }
+    if let Some(tid) = follow_tid {
+        let sender_name = m
+            .from_name
+            .clone()
+            .unwrap_or_else(|| m.from_addr.split('@').next().unwrap_or("Tanpa nama").to_string());
+        let orig_received: Option<NaiveDateTime> = sqlx::query("SELECT received_at FROM tickets WHERE id = ?")
+            .bind(tid)
+            .fetch_optional(&app.db)
+            .await?
+            .map(|r| r.get("received_at"));
+        let mres = sqlx::query(
+            "INSERT IGNORE INTO messages (ticket_id, direction, message_id, from_addr, from_name, to_addrs, cc_addrs, subject, body_text, received_at) VALUES (?, 'in', ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(tid)
+        .bind(m.message_id.as_deref())
+        .bind(&m.from_addr)
+        .bind(&sender_name)
+        .bind(m.to.join(", "))
+        .bind(m.cc.join(", "))
+        .bind(&m.subject)
+        .bind(&m.body)
+        .bind(now)
+        .execute(&app.db)
+        .await?;
+        if !m.attachments.is_empty() {
+            save_attachments(app, mres.last_insert_id(), Some(tid), &m.attachments).await;
+        }
+        sqlx::query("UPDATE tickets SET status = 'open', replied_at = NULL, closed_at = NULL WHERE id = ?")
+            .bind(tid)
+            .execute(&app.db)
+            .await?;
+        println!(
+            "ingest: susulan masuk ke tiket #{tid} daripada {} — {} (lampiran: {})",
+            m.from_addr,
+            m.subject,
+            m.attachments.len()
+        );
+        if let Some(t) = orig_received {
+            invalidate_summary(app, t).await;
+        }
+        invalidate_summary(app, now).await;
+        notify(app, "inbox");
+        return Ok(());
     }
 
     let sender_name = m
@@ -2165,6 +2244,24 @@ async fn dashboard(
         .filter(|l| !l.is_empty())
         .map(|s| s.to_string())
         .collect();
+    let mut merge_targets: Vec<serde_json::Value> = Vec::new();
+    if let Some(cur) = sel {
+        if let Ok(rows) = sqlx::query(
+            "SELECT id, sender_name, subject FROM tickets WHERE id != ? ORDER BY received_at DESC LIMIT 80",
+        )
+        .bind(cur)
+        .fetch_all(&app.db)
+        .await
+        {
+            for r in rows {
+                merge_targets.push(serde_json::json!({
+                    "id": r.get::<i64, _>("id"),
+                    "sender_name": r.get::<String, _>("sender_name"),
+                    "subject": r.get::<String, _>("subject"),
+                }));
+            }
+        }
+    }
     let title = match f {
         "wait" => "Unanswered",
         "late" => "Overdue",
@@ -2193,6 +2290,7 @@ async fn dashboard(
             to => q.to.clone().unwrap_or_default(),
             tag_sel => tag_sel.clone().unwrap_or_default(),
             sel => sel,
+            merge_targets => merge_targets,
             ticket => reader_ticket,
             messages => messages,
             notes => notes,
@@ -2260,6 +2358,102 @@ async fn add_note(
         notify(&app, "inbox");
     }
     Redirect::to(&format!("/?sel={id}")).into_response()
+}
+
+
+#[derive(Deserialize)]
+struct MergeForm {
+    into: i64,
+}
+
+async fn merge_ticket(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Form(form): Form<MergeForm>,
+) -> Response {
+    let target = form.into;
+    if target == id || target <= 0 {
+        return Redirect::to(&format!("/?sel={id}")).into_response();
+    }
+    let src = sqlx::query("SELECT sender_name, sender_email, subject, status, received_at FROM tickets WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let dst = sqlx::query("SELECT subject, status, received_at FROM tickets WHERE id = ?")
+        .bind(target)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let (Some(src), Some(dst)) = (src, dst) else {
+        return Redirect::to(&format!("/?sel={id}")).into_response();
+    };
+    let src_subject: String = src.get("subject");
+    let src_sender: String = src.get("sender_name");
+    let src_status: String = src.get("status");
+    let src_received: NaiveDateTime = src.get("received_at");
+    let dst_status: String = dst.get("status");
+    let dst_received: NaiveDateTime = dst.get("received_at");
+
+    let _ = sqlx::query("UPDATE messages SET ticket_id = ? WHERE ticket_id = ?")
+        .bind(target)
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    let _ = sqlx::query("UPDATE attachments SET ticket_id = ? WHERE ticket_id = ?")
+        .bind(target)
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    let _ = sqlx::query("UPDATE ticket_notes SET ticket_id = ? WHERE ticket_id = ?")
+        .bind(target)
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    let _ = sqlx::query("INSERT IGNORE INTO ticket_tags (ticket_id, tag_id) SELECT ?, tag_id FROM ticket_tags WHERE ticket_id = ?")
+        .bind(target)
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM ticket_tags WHERE ticket_id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    let earliest = if src_received < dst_received { src_received } else { dst_received };
+    if src_status == "open" && dst_status != "open" {
+        let _ = sqlx::query("UPDATE tickets SET status = 'open', replied_at = NULL, closed_at = NULL, received_at = ? WHERE id = ?")
+            .bind(earliest)
+            .bind(target)
+            .execute(&app.db)
+            .await;
+    } else {
+        let _ = sqlx::query("UPDATE tickets SET received_at = ? WHERE id = ?")
+            .bind(earliest)
+            .bind(target)
+            .execute(&app.db)
+            .await;
+    }
+    let _ = sqlx::query(
+        "INSERT INTO ticket_notes (ticket_id, author_email, author_name, body, created_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(target)
+    .bind(&user.email)
+    .bind(&user.name)
+    .bind(format!(
+        "Merged ticket #{id} ({src_sender} — {src_subject}) into this ticket."
+    ))
+    .bind(now_utc())
+    .execute(&app.db)
+    .await;
+    let _ = sqlx::query("DELETE FROM tickets WHERE id = ?").bind(id).execute(&app.db).await;
+    invalidate_summary(&app, src_received).await;
+    invalidate_summary(&app, dst_received).await;
+    invalidate_summary(&app, now_utc()).await;
+    notify(&app, "inbox");
+    Redirect::to(&format!("/?sel={target}")).into_response()
 }
 
 async fn set_status(
@@ -3139,6 +3333,18 @@ fn mcp_tools() -> serde_json::Value {
             }
         },
         {
+            "name": "merge_tickets",
+            "description": "Merge a duplicate ticket into another ticket: moves all emails, comments, attachments and tags into the target and closes the duplicate. Use when the same issue was reported several times.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ticket_id": {"type": "integer", "description": "Duplicate ticket id to merge away"},
+                    "into_ticket_id": {"type": "integer", "description": "Ticket id to keep"}
+                },
+                "required": ["ticket_id", "into_ticket_id"]
+            }
+        },
+        {
             "name": "daily_summary",
             "description": "Daily summary for a date (default today, Malaysia time): counts of emails received, replied, unanswered, overdue, average reply time, the day's tickets and an AI-written digest. Generates the digest if not yet generated.",
             "inputSchema": {
@@ -3412,6 +3618,37 @@ async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value, actor: &
             } else {
                 tool_text("Could not create tag".into(), true)
             }
+        }
+        "merge_tickets" => {
+            let (Some(tid), Some(into)) = (arg_i("ticket_id"), arg_i("into_ticket_id")) else {
+                return tool_text("Missing required arguments: ticket_id and into_ticket_id".into(), true);
+            };
+            if tid == into {
+                return tool_text("ticket_id and into_ticket_id must differ".into(), true);
+            }
+            let dst = sqlx::query("SELECT status FROM tickets WHERE id = ?").bind(into).fetch_optional(&app.db).await.ok().flatten();
+            let src = sqlx::query("SELECT sender_name, subject, status, received_at FROM tickets WHERE id = ?").bind(tid).fetch_optional(&app.db).await.ok().flatten();
+            let (Some(dst), Some(src)) = (dst, src) else {
+                return tool_text("One of the tickets does not exist".into(), true);
+            };
+            let src_status: String = src.get("status");
+            let dst_status: String = dst.get("status");
+            let _ = sqlx::query("UPDATE messages SET ticket_id = ? WHERE ticket_id = ?").bind(into).bind(tid).execute(&app.db).await;
+            let _ = sqlx::query("UPDATE attachments SET ticket_id = ? WHERE ticket_id = ?").bind(into).bind(tid).execute(&app.db).await;
+            let _ = sqlx::query("UPDATE ticket_notes SET ticket_id = ? WHERE ticket_id = ?").bind(into).bind(tid).execute(&app.db).await;
+            let _ = sqlx::query("INSERT IGNORE INTO ticket_tags (ticket_id, tag_id) SELECT ?, tag_id FROM ticket_tags WHERE ticket_id = ?").bind(into).bind(tid).execute(&app.db).await;
+            let _ = sqlx::query("DELETE FROM ticket_tags WHERE ticket_id = ?").bind(tid).execute(&app.db).await;
+            if src_status == "open" && dst_status != "open" {
+                let _ = sqlx::query("UPDATE tickets SET status = 'open', replied_at = NULL, closed_at = NULL WHERE id = ?").bind(into).execute(&app.db).await;
+            }
+            let _ = sqlx::query("INSERT INTO ticket_notes (ticket_id, author_email, author_name, body, created_at) VALUES (?, ?, ?, ?, ?)")
+                .bind(into).bind(&actor.email).bind(format!("{} (via AI)", actor.name))
+                .bind(format!("Merged ticket #{tid} ({} — {}) into this ticket.", src.get::<String,_>("sender_name"), src.get::<String,_>("subject")))
+                .bind(now_utc()).execute(&app.db).await;
+            let _ = sqlx::query("DELETE FROM tickets WHERE id = ?").bind(tid).execute(&app.db).await;
+            invalidate_summary(app, src.get::<NaiveDateTime,_>("received_at")).await;
+            notify(app, "inbox");
+            tool_text(format!("Ticket {tid} merged into {into}."), false)
         }
         "daily_summary" => {
             let day = arg_s("date").and_then(|d| parse_day(&d)).unwrap_or_else(today_myt);
@@ -4652,6 +4889,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/t/{id}", get(redirect_sel))
         .route("/t/{id}/note", post(add_note))
         .route("/t/{id}/status", post(set_status))
+        .route("/t/{id}/merge", post(merge_ticket))
         .route("/t/{id}/tag", post(add_tag))
         .route("/t/{id}/tag/delete", post(remove_tag))
         .route("/ringkasan", get(ringkasan_get))

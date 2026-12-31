@@ -19,6 +19,11 @@ still waiting, how long they have waited, and how fast replies go out.
   holidays (2026–2027 incl. replacement days); configurable threshold.
 - **Attachments** — files in resident emails and replies are stored with the ticket and
   downloadable from the reading pane (up to 25 MB per file — matching Gmail's attachment limit; up to 50 MB per incoming message).
+- **Thread-aware replies & merging** — replies/follow-ups from residents join their existing ticket by
+  `In-Reply-To`/`References` or sender + subject; a reply sent from the office or a JMB member
+  account marks the ticket Replied. Repeated reports can be merged into one ticket ("Merge
+  duplicate") from the reader or via MCP `merge_tickets` — messages, comments, attachments and
+  tags move to the target and an audit comment records it.
 - **JMB comments** — every member has their own login, can comment on any ticket and sees all
   other members' comments. Admins add members from the Members page.
 - **Live updates over WebSocket** — new mail, replies, comments, tags and status changes push

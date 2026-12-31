@@ -369,3 +369,13 @@ html,body{height:100%}
 .page-head ~ .note-plain,.page-head ~ .lead{margin-top:0;margin-bottom:14px}
 .sidebar{scrollbar-width:none}
 .sidebar::-webkit-scrollbar{display:none}
+
+.merge-box{position:relative;display:inline-block}
+.merge-box summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.merge-box summary::-webkit-details-marker{display:none}
+.merge-box summary::after{content:"▾";font-size:10px;color:var(--muted)}
+.merge-box[open] summary{border-color:var(--green);color:var(--green)}
+.merge-form{position:absolute;z-index:30;left:0;top:calc(100% + 6px);width:340px;max-width:78vw;background:#fff;border:1px solid var(--line);
+  border-radius:12px;padding:12px;box-shadow:0 10px 30px rgba(16,24,32,.14);display:flex;flex-direction:column;gap:8px}
+.merge-form select{font:inherit;font-size:13px;border:1px solid #b6c0c8;border-radius:8px;height:36px;padding:0 8px;background:#fff;color:var(--ink);width:100%}
+.merge-form .btn{align-self:flex-end}

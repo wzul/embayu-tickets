@@ -101,6 +101,18 @@
             <button type="submit" class="btn small ghost">Reopen</button>
           </form>
           {% endif %}
+          {% if merge_targets|length > 0 %}
+          <details class="merge-box">
+            <summary class="btn small ghost">Merge duplicate…</summary>
+            <form method="post" action="/t/{{ ticket.id }}/merge" class="merge-form" data-confirm="Merge this ticket into the selected ticket? Its emails, comments, attachments and tags move to the target.">
+              <select name="into" required aria-label="Merge into ticket">
+                <option value="">Choose the ticket to keep…</option>
+                {% for mt in merge_targets %}<option value="{{ mt.id }}">#{{ mt.id }} · {{ mt.sender_name }} — {{ mt.subject }}</option>{% endfor %}
+              </select>
+              <button type="submit" class="btn small danger">Merge</button>
+            </form>
+          </details>
+          {% endif %}
         </div>
       </div>
       <div class="reader-body">
