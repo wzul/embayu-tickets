@@ -27,8 +27,14 @@ still waiting, how long they have waited, and how fast replies go out.
   OpenAI-compatible endpoint (e.g. a local router serving DeepSeek/other models).
 - **Monthly report** — volumes, reply rate, average reply time, breakdown by tag and by day,
   with CSV export.
-- **MCP server** — `/mcp` exposes the ticket system to any MCP-capable AI assistant so members
-  can ask questions and update tickets without opening the portal.
+- **MCP server with OAuth 2.1** — `/mcp` exposes the ticket system to any MCP-capable AI assistant;
+  clients self-register (dynamic client registration) and members approve access in the browser
+  with PKCE — no API keys to copy. Includes protected-resource & authorization-server metadata,
+  access/refresh tokens and a connected-apps list with revoke.
+- **Password reset & email sign-in codes** — `/forgot` sends a 30-minute reset link; `/login-code`
+  sends a 6-digit one-time code (10 minutes). Both use the built-in mailer.
+- **Live search & shared app shell** — debounced search-as-you-type updates only the list pane;
+  every page lives in the same shell (top bar + sidebar, horizontal filter chips on mobile).
 - **STARTTLS inbound mail** — built-in SMTP server with opportunistic TLS (self-signed
   certificate), accepting mail only for the configured tracker address.
 - **Single Rust binary** — axum + sqlx (MySQL) + minijinja templates; no JavaScript framework,
@@ -82,7 +88,10 @@ Browser (WebSocket live) / AI assistants (MCP) ◀──────┘
 | `ROUTER_URL` | no | OpenAI-compatible chat completions URL for the AI digest |
 | `ROUTER_KEY` | no | Bearer token for that endpoint |
 | `ROUTER_MODEL` | no | Model name (e.g. `deepseek-v4.1-flash`) |
-| `MCP_TOKEN` | no | Bearer token for `/mcp` (shown in the portal at `/mcp-info`) |
+| `SMTP_HOST` / `SMTP_PORT` | for login emails | SMTP relay for reset links and sign-in codes |
+| `SMTP_USER` / `SMTP_PASS` | for login emails | SMTP credentials |
+| `MAIL_FROM` | no | Sender, e.g. `Embayu Condominium <no-reply@embayu.com.my>` |
+| `APP_URL` | no | Public base URL used in links and OAuth metadata (default `https://ticket.embayu.com.my`) |
 | `BIND_ADDR` / `SMTP_BIND` | no | Listen addresses (default `0.0.0.0:8080` / `0.0.0.0:2525`) |
 | `COOKIE_SECURE` | no | `1` (default) sets the `Secure` cookie flag; `0` for plain HTTP dev |
 
@@ -96,6 +105,12 @@ Browser (WebSocket live) / AI assistants (MCP) ◀──────┘
 - **Management office**: reply from the same Gmail account and **CC the tracker address**.
   The portal matches the reply and marks the ticket `Replied`.
 
+## Accounts & sign-in
+
+- Users can reset their own password at `/forgot` or sign in with a one-time code at `/login-code`
+  (requires the SMTP variables above).
+- Login attempts are rate-limited per client IP (3 failures → 15-minute lock).
+
 ## Users & comments
 
 - The first account created at `/setup` is the admin.
@@ -103,16 +118,22 @@ Browser (WebSocket live) / AI assistants (MCP) ◀──────┘
   can post comments; comments show the author's name, email and time.
 - Comments are stored in `ticket_notes`; MCP-posted comments appear as "AI assistant".
 
-## MCP server
+## MCP server (OAuth 2.1)
 
-The portal serves a stateless JSON-RPC 2.0 MCP endpoint at `/mcp`
-(`Authorization: Bearer <MCP_TOKEN>`). Open `/mcp-info` while logged in to copy the URL and
-token and see the available tools:
+The portal serves a stateless JSON-RPC 2.0 MCP endpoint at `/mcp` using the MCP authorization
+flow:
 
-`list_tickets`, `get_ticket`, `add_note`, `set_ticket_status`, `add_tag`, `daily_summary`,
-`monthly_report`.
+- `/.well-known/oauth-protected-resource` — protected resource metadata
+- `/.well-known/oauth-authorization-server` — authorization server metadata
+- `POST /oauth/register` — dynamic client registration (RFC 7591, public clients)
+- `GET/POST /oauth/authorize` — browser consent (requires portal login; PKCE S256 mandatory)
+- `POST /oauth/token` — authorization_code + refresh_token grants
 
-Add it in Claude, ChatGPT desktop, Cursor or any MCP client as a remote HTTP MCP server.
+Add `https://<domain>/mcp` in Claude, ChatGPT desktop, Cursor or any MCP client: it registers
+itself, opens the portal for the member to sign in and approve, and receives short-lived tokens
+(1 hour, refreshed automatically). The `/mcp-info` page shows the connector URL, instructions
+and a list of connected apps with a disconnect button. Tools: `list_tickets`, `get_ticket`,
+`add_note`, `set_ticket_status`, `add_tag`, `daily_summary`, `monthly_report`.
 
 ## Public holidays
 

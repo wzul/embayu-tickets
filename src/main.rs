@@ -12,19 +12,19 @@ use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Form, Router};
+use axum::{Form, Json, Router};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDateTime, TimeZone, Utc};
 use hmac::{Hmac, Mac};
 use minijinja::{context, AutoEscape, Environment};
 use pbkdf2::pbkdf2_hmac;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use sqlx::mysql::MySqlPoolOptions;
 use sqlx::{MySqlPool, Row};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -196,10 +196,11 @@ fn fmt_when(dt: NaiveDateTime) -> String {
         format!("yesterday {}", local.format("%H:%M"))
     } else {
         let base = fmt_date_ms(local);
+        let hm = local.format("%H:%M");
         if local.year() == now.year() {
-            base
+            format!("{base}, {hm}")
         } else {
-            format!("{base} {}", local.year())
+            format!("{base} {}, {hm}", local.year())
         }
     }
 }
@@ -678,7 +679,9 @@ fn render_summary_md(text: &str) -> String {
                 html.push_str("<ul>");
                 in_ul = true;
             }
-            html.push_str("<li>");
+            let low = item.to_lowercase();
+            let warn = low.contains("action") || low.contains("needs") || (low.contains("waiting") && !low.contains("waiting 0"));
+            html.push_str(if warn { "<li class=\"warn\">" } else { "<li>" });
             html.push_str(&inline(item));
             html.push_str("</li>");
         } else {
@@ -698,6 +701,288 @@ fn render_summary_md(text: &str) -> String {
     }
     if in_ul { html.push_str("</ul>"); }
     html
+}
+
+
+fn sha256_hex(s: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(s.as_bytes());
+    hex::encode(h.finalize())
+}
+
+fn rand_hex(n: usize) -> String {
+    let mut b = vec![0u8; n];
+    rand::thread_rng().fill_bytes(&mut b);
+    hex::encode(b)
+}
+
+fn rand_digits(n: usize) -> String {
+    let mut out = String::new();
+    let mut rng = rand::thread_rng();
+    for _ in 0..n {
+        let mut b = [0u8; 1];
+        rng.fill_bytes(&mut b);
+        out.push(char::from(b'0' + (b[0] % 10)));
+    }
+    out
+}
+
+fn b64_encode(data: &[u8], url_safe: bool) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut i = 0;
+    while i + 2 < data.len() {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | data[i + 2] as u32;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(T[((n >> 6) & 63) as usize] as char);
+        out.push(T[(n & 63) as usize] as char);
+        i += 3;
+    }
+    let rem = data.len() - i;
+    if rem == 1 {
+        let n = (data[i] as u32) << 16;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem == 2 {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8);
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(T[((n >> 6) & 63) as usize] as char);
+        out.push('=');
+    }
+    if url_safe {
+        out.chars()
+            .map(|c| match c {
+                '+' => '-',
+                '/' => '_',
+                _ => c,
+            })
+            .collect()
+    } else {
+        out
+    }
+}
+
+fn b64_wrap(s: &str, width: usize) -> String {
+    s.as_bytes()
+        .chunks(width)
+        .map(|c| String::from_utf8_lossy(c).to_string())
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+fn b64_url_nopad(data: &[u8]) -> String {
+    b64_encode(data, true).trim_end_matches('=').to_string()
+}
+
+// ---------- outbound email (via local SES relay, STARTTLS + AUTH) ----------
+
+trait SmtpIo: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> SmtpIo for T {}
+
+#[derive(Debug)]
+struct NoCertVerify;
+impl rustls::client::danger::ServerCertVerifier for NoCertVerify {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+async fn smtp_read<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> String {
+    let mut out = String::new();
+    loop {
+        let mut line = Vec::new();
+        loop {
+            let mut b = [0u8; 1];
+            match stream.read(&mut b).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    line.push(b[0]);
+                    if b[0] == b'\n' {
+                        break;
+                    }
+                }
+            }
+        }
+        if line.is_empty() {
+            break;
+        }
+        let s = String::from_utf8_lossy(&line).to_string();
+        out.push_str(&s);
+        let sb = s.as_bytes();
+        if sb.len() < 4 || sb[3] == b' ' {
+            break;
+        }
+    }
+    out
+}
+
+async fn smtp_cmd<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, cmd: &str) -> String {
+    let _ = stream.write_all(cmd.as_bytes()).await;
+    let _ = stream.write_all(b"\r\n").await;
+    let _ = stream.flush().await;
+    smtp_read(stream).await
+}
+
+async fn send_email(to_email: &str, to_name: &str, subject: &str, plain: &str, html: &str) -> anyhow::Result<()> {
+    let host = std::env::var("SMTP_HOST").unwrap_or_default();
+    if host.is_empty() {
+        anyhow::bail!("SMTP_HOST not configured");
+    }
+    let port: u16 = std::env::var("SMTP_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(587);
+    let user = std::env::var("SMTP_USER").unwrap_or_default();
+    let pass = std::env::var("SMTP_PASS").unwrap_or_default();
+    let from_env = std::env::var("MAIL_FROM").unwrap_or_else(|_| "Embayu Condominium <no-reply@embayu.com.my>".to_string());
+    let from_addr = from_env
+        .split('<')
+        .nth(1)
+        .map(|x| x.trim_end_matches('>').trim().to_string())
+        .unwrap_or_else(|| from_env.trim().to_string());
+    let from_name = from_env.split('<').next().unwrap_or("").trim().trim_matches('"').to_string();
+
+    let boundary = format!("=_embayu_{}", rand_hex(8));
+    let msg = format!(
+        "From: {} <{}>\r\nTo: {} <{}>\r\nSubject: {}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"{b}\"\r\n\r\n--{b}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{p}\r\n--{b}\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{h}\r\n--{b}--\r\n",
+        from_name.replace(['\r', '\n'], ""),
+        from_addr,
+        to_email.replace(['\r', '\n'], ""),
+        to_email.replace(['\r', '\n'], ""),
+        subject.replace(['\r', '\n'], ""),
+        b = boundary,
+        p = b64_wrap(&b64_encode(plain.as_bytes(), false), 76),
+        h = b64_wrap(&b64_encode(html.as_bytes(), false), 76),
+    );
+    let mut data = String::new();
+    for line in msg.split("\r\n") {
+        if line.starts_with('.') {
+            data.push('.');
+        }
+        data.push_str(line);
+        data.push_str("\r\n");
+    }
+
+    let mut tcp = TcpStream::connect((host.as_str(), port)).await?;
+    let greet = smtp_read(&mut tcp).await;
+    if !greet.starts_with("220") {
+        anyhow::bail!("SMTP greeting failed: {}", greet.lines().next().unwrap_or(""));
+    }
+    let _ = smtp_cmd(&mut tcp, "EHLO ticket.embayu.com.my").await;
+    let st = smtp_cmd(&mut tcp, "STARTTLS").await;
+    if !st.starts_with("220") {
+        anyhow::bail!("STARTTLS failed: {}", st.lines().next().unwrap_or(""));
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    let _ = roots;
+    let config = rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoCertVerify))
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(config));
+    let server_name = rustls::pki_types::ServerName::try_from(host.clone())?;
+    let mut tls = connector.connect(server_name, tcp).await?;
+    let _ = smtp_cmd(&mut tls, "EHLO ticket.embayu.com.my").await;
+    let auth1 = smtp_cmd(&mut tls, "AUTH LOGIN").await;
+    if !auth1.starts_with("334") {
+        anyhow::bail!("AUTH LOGIN rejected: {}", auth1.lines().next().unwrap_or(""));
+    }
+    let _ = smtp_cmd(&mut tls, &b64_encode(user.as_bytes(), false)).await;
+    let auth3 = smtp_cmd(&mut tls, &b64_encode(pass.as_bytes(), false)).await;
+    if !auth3.starts_with("235") {
+        anyhow::bail!("SMTP auth failed: {}", auth3.lines().next().unwrap_or(""));
+    }
+    let mf = smtp_cmd(&mut tls, &format!("MAIL FROM:<{from_addr}>")).await;
+    if !mf.starts_with("250") {
+        anyhow::bail!("MAIL FROM rejected: {}", mf.lines().next().unwrap_or(""));
+    }
+    let rt = smtp_cmd(&mut tls, &format!("RCPT TO:<{}>", to_email.trim())).await;
+    if !rt.starts_with("250") && !rt.starts_with("251") {
+        anyhow::bail!("RCPT TO rejected: {}", rt.lines().next().unwrap_or(""));
+    }
+    let d = smtp_cmd(&mut tls, "DATA").await;
+    if !d.starts_with("354") {
+        anyhow::bail!("DATA rejected: {}", d.lines().next().unwrap_or(""));
+    }
+    let _ = tls.write_all(data.as_bytes()).await;
+    let _ = tls.write_all(b".\r\n").await;
+    let _ = tls.flush().await;
+    let after = smtp_read(&mut tls).await;
+    let _ = smtp_cmd(&mut tls, "QUIT").await;
+    if !after.starts_with("250") {
+        anyhow::bail!("message rejected: {}", after.lines().next().unwrap_or(""));
+    }
+    Ok(())
+}
+
+fn app_url() -> String {
+    std::env::var("APP_URL").unwrap_or_else(|_| "https://ticket.embayu.com.my".to_string())
+}
+
+fn email_wrap(heading: &str, intro: &str, body: &str, cta: Option<(&str, &str)>, foot: &str) -> String {
+    let cta_html = match cta {
+        Some((label, url)) => format!(
+            r#"<table role="presentation" cellpadding="0" cellspacing="0" style="margin:26px 0 8px"><tr><td style="background:#2f6b1f;border-radius:10px"><a href="{url}" style="display:inline-block;padding:13px 26px;font-family:'Segoe UI',Arial,sans-serif;font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px">{label}</a></td></tr></table><p style="margin:10px 0 0;font-size:12px;color:#5a6672;word-break:break-all">{url}</p>"#,
+            url = url,
+            label = label
+        ),
+        None => String::new(),
+    };
+    format!(
+        r#"<!doctype html><html><body style="margin:0;padding:0;background:#eef2f4">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef2f4;padding:32px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #dde4e9;border-radius:16px;overflow:hidden">
+<tr><td style="padding:26px 32px 0">
+  <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+    <td style="padding-right:10px;vertical-align:middle"><span style="display:inline-block;width:26px;height:26px;vertical-align:middle;font-size:0;line-height:0"><span style="display:inline-block;width:6px;height:12px;background:#3b5a74;margin-right:2px;vertical-align:top;margin-top:8px"></span><span style="display:inline-block;width:6px;height:20px;background:#3b5a74;margin-right:2px;vertical-align:top"></span><span style="display:inline-block;width:6px;height:15px;background:#3b5a74;vertical-align:top;margin-top:5px"></span></span></td>
+    <td style="vertical-align:middle;font-family:'Segoe UI',Arial,sans-serif;font-size:13px;font-weight:800;letter-spacing:.14em;color:#1d2b3a">EMBAYU <span style="font-weight:600;color:#5a6672;font-size:11px">CONDOMINIUM</span></td>
+  </tr></table>
+</td></tr>
+<tr><td style="padding:22px 32px 0">
+  <h1 style="margin:0 0 12px;font-family:Georgia,'Times New Roman',serif;font-size:23px;font-weight:600;color:#101820">{heading}</h1>
+  <p style="margin:0 0 14px;font-family:'Segoe UI',Arial,sans-serif;font-size:15px;line-height:1.55;color:#24303b">{intro}</p>
+  {body}
+  {cta}
+</td></tr>
+<tr><td style="padding:26px 32px 24px"><hr style="border:0;border-top:1px solid #e3e8ec;margin:0 0 14px"><p style="margin:0;font-family:'Segoe UI',Arial,sans-serif;font-size:12px;line-height:1.5;color:#6b7681">{foot}</p></td></tr>
+</table>
+<p style="margin:14px 0 0;font-family:'Segoe UI',Arial,sans-serif;font-size:11px;color:#8a95a0">Embayu Tickets · JMB Pangsapuri Embun Bayu</p>
+</td></tr></table></body></html>"#,
+        heading = heading,
+        intro = intro,
+        body = body,
+        cta = cta_html,
+        foot = foot
+    )
 }
 
 fn notify(app: &App, kind: &str) {
@@ -1198,6 +1483,8 @@ struct DashQuery {
 struct LoginForm {
     email: String,
     password: String,
+    #[serde(default)]
+    next: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1260,6 +1547,71 @@ struct TicketHead {
     late: bool,
     late_text: String,
     tags: Vec<String>,
+}
+
+
+async fn shell_ctx(app: &App, user: &AuthUser, active: &str) -> serde_json::Value {
+    let late_cutoff = late_cutoff_utc(now_utc(), app.overdue_days);
+    let counts = sqlx::query(
+        "SELECT COUNT(*) AS all_c, CAST(COALESCE(SUM(status='open'),0) AS SIGNED) AS open_c, CAST(COALESCE(SUM(status='open' AND received_at < ?),0) AS SIGNED) AS late_c, CAST(COALESCE(SUM(status='replied'),0) AS SIGNED) AS replied_c, CAST(COALESCE(SUM(status='closed'),0) AS SIGNED) AS closed_c FROM tickets",
+    )
+    .bind(late_cutoff)
+    .fetch_optional(&app.db)
+    .await
+    .ok()
+    .flatten();
+    let all_count: i64 = counts.as_ref().map(|r| r.get("all_c")).unwrap_or(0);
+    let open_count: i64 = counts.as_ref().map(|r| r.get("open_c")).unwrap_or(0);
+    let late_count: i64 = counts.as_ref().map(|r| r.get("late_c")).unwrap_or(0);
+    let replied_count: i64 = counts.as_ref().map(|r| r.get("replied_c")).unwrap_or(0);
+    let closed_count: i64 = counts.as_ref().map(|r| r.get("closed_c")).unwrap_or(0);
+    let all_tags: Vec<serde_json::Value> = tag_counts(&app.db)
+        .await
+        .into_iter()
+        .map(|(n, c)| serde_json::json!([n, c]))
+        .collect();
+    let today = today_myt();
+    let today_s = today.format("%Y-%m-%d").to_string();
+    let quick_7 = (today - chrono::Duration::days(6)).format("%Y-%m-%d").to_string();
+    let quick_30 = (today - chrono::Duration::days(29)).format("%Y-%m-%d").to_string();
+    serde_json::json!({
+        "active": active,
+        "all_count": all_count,
+        "open_count": open_count,
+        "late_count": late_count,
+        "replied_count": replied_count,
+        "closed_count": closed_count,
+        "all_tags": all_tags,
+        "today": today_s,
+        "quick_today": today_s,
+        "quick_7": quick_7,
+        "quick_30": quick_30,
+        "f": "",
+        "q": "",
+        "from": "",
+        "to": "",
+        "tag_sel": "",
+        "sel": 0,
+        "user_email": user.email,
+        "user_name": user.name,
+        "user_is_admin": user.is_admin,
+        "user_id": user.id,
+    })
+}
+
+fn merge_ctx(base: &mut serde_json::Value, extra: serde_json::Value) {
+    if let (Some(b), Some(e)) = (base.as_object_mut(), extra.as_object()) {
+        for (k, v) in e {
+            b.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+async fn page_ctx(app: &App, user: &AuthUser, active: &str, extra: minijinja::Value) -> minijinja::Value {
+    let mut ctx = shell_ctx(app, user, active).await;
+    let extra_json = serde_json::to_value(&extra).unwrap_or(serde_json::json!({}));
+    merge_ctx(&mut ctx, extra_json);
+    minijinja::Value::from_serialize(&ctx)
 }
 
 fn render(app: &App, name: &str, ctx: minijinja::value::Value) -> Response {
@@ -1469,7 +1821,20 @@ fn client_ip(headers: &HeaderMap) -> String {
     "unknown".to_string()
 }
 
-async fn login_get(State(app): State<App>) -> Response {
+#[derive(Deserialize)]
+struct LoginQuery {
+    next: Option<String>,
+    ok: Option<String>,
+}
+
+fn safe_next(n: &Option<String>) -> String {
+    match n.as_deref() {
+        Some(v) if v.starts_with('/') && !v.starts_with("//") => v.to_string(),
+        _ => "/".to_string(),
+    }
+}
+
+async fn login_get(State(app): State<App>, Query(q): Query<LoginQuery>) -> Response {
     let count: i64 = sqlx::query("SELECT COUNT(*) AS c FROM users")
         .fetch_one(&app.db)
         .await
@@ -1478,7 +1843,12 @@ async fn login_get(State(app): State<App>) -> Response {
     render(
         &app,
         "login.html",
-        context! { error => Option::<String>::None, no_users => count == 0 },
+        context! {
+            error => Option::<String>::None,
+            no_users => count == 0,
+            next => q.next.unwrap_or_default(),
+            ok => if q.ok.as_deref() == Some("password") { Some("Password updated. You can log in now.") } else { None },
+        },
     )
 }
 
@@ -1497,7 +1867,7 @@ async fn login_post(
                 let body = render(
                     &app,
                     "login.html",
-                    context! { error => format!("Too many failed attempts. Try again in {mins} minute(s)."), no_users => false },
+                    context! { error => format!("Too many failed attempts. Try again in {mins} minute(s)."), no_users => false, next => form.next.clone().unwrap_or_default(), ok => Option::<String>::None },
                 );
                 return (StatusCode::TOO_MANY_REQUESTS, body).into_response();
             }
@@ -1538,7 +1908,7 @@ async fn login_post(
         let body = render(
             &app,
             "login.html",
-            context! { error => msg, no_users => false },
+            context! { error => msg, no_users => false, next => form.next.clone().unwrap_or_default(), ok => Option::<String>::None },
         );
         if locked {
             return (StatusCode::TOO_MANY_REQUESTS, body).into_response();
@@ -1547,11 +1917,15 @@ async fn login_post(
     }
     app.login_guard.lock().unwrap().remove(&ip);
     let uid = row.unwrap().get::<i64, _>("id");
+    session_response(&app, uid, &safe_next(&form.next))
+}
+
+fn session_response(app: &App, uid: i64, target: &str) -> Response {
     let exp = unix_now() + 60 * 60 * 24 * 14;
     let tok = sign_token(&app.secret, uid, exp);
     let secure = if app.cookie_secure { "; Secure" } else { "" };
     let cookie = format!("tk_sess={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600{secure}");
-    let mut resp = Redirect::to("/").into_response();
+    let mut resp = Redirect::to(target).into_response();
     if let Ok(v) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(header::SET_COOKIE, v);
     }
@@ -1770,7 +2144,7 @@ async fn dashboard(
         });
     }
 
-    let sel = q.sel.or_else(|| tickets.first().map(|t| t.id));
+    let sel = q.sel;
     let mut reader_ticket: Option<TicketHead> = None;
     let mut messages: Vec<MsgView> = Vec::new();
     let mut notes: Vec<NoteView> = Vec::new();
@@ -1803,10 +2177,7 @@ async fn dashboard(
     let quick_7 = (today - chrono::Duration::days(6)).format("%Y-%m-%d").to_string();
     let quick_30 = (today - chrono::Duration::days(29)).format("%Y-%m-%d").to_string();
 
-    render(
-        &app,
-        "inbox.html",
-        context! {
+    let extra = context! {
             f => f,
             title => title,
             open_count => open_count,
@@ -1833,7 +2204,11 @@ async fn dashboard(
             quick_7 => quick_7,
             quick_30 => quick_30,
             today => today.format("%Y-%m-%d").to_string(),
-        },
+        };
+    render(
+        &app,
+        "inbox.html",
+        page_ctx(&app, &user, "mail", extra).await,
     )
 }
 
@@ -2346,10 +2721,7 @@ async fn ringkasan_get(
     }
     let prev = (day - chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
     let next = (day + chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
-    render(
-        &app,
-        "ringkasan.html",
-        context! {
+    let extra = context! {
             day_str => day_str,
             day_label => fmt_day_ms(day),
             prev_day => prev,
@@ -2368,7 +2740,11 @@ async fn ringkasan_get(
             is_today => day == today_myt(),
             user_name => user.name,
             user_is_admin => user.is_admin,
-        },
+        };
+    render(
+        &app,
+        "ringkasan.html",
+        page_ctx(&app, &user, "summary", extra).await,
     )
 }
 
@@ -2533,10 +2909,7 @@ async fn laporan_get(State(app): State<App>, user: AuthUser, Query(q): Query<Mon
     let pct = if total > 0 { (replied * 100) / total } else { 0 };
     let prev = (start - chrono::Duration::days(1)).format("%Y-%m").to_string();
     let next = end.format("%Y-%m").to_string();
-    render(
-        &app,
-        "laporan.html",
-        context! {
+    let extra = context! {
             month => m,
             month_label => format!("{} {}", MONTHS_EN[(start.month0() as usize).min(11)], start.year()),
             prev_month => prev,
@@ -2551,7 +2924,11 @@ async fn laporan_get(State(app): State<App>, user: AuthUser, Query(q): Query<Mon
             days => days,
             user_name => user.name,
             user_is_admin => user.is_admin,
-        },
+        };
+    render(
+        &app,
+        "laporan.html",
+        page_ctx(&app, &user, "report", extra).await,
     )
 }
 
@@ -2780,7 +3157,7 @@ fn mcp_tools() -> serde_json::Value {
     ])
 }
 
-async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value) -> serde_json::Value {
+async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value, actor: &AuthUser) -> serde_json::Value {
     let arg_s = |k: &str| args.get(k).and_then(|v| v.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
     let arg_i = |k: &str| args.get(k).and_then(|v| v.as_i64());
     match name {
@@ -2963,9 +3340,11 @@ async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value) -> serde
                 return tool_text("Missing required argument: note".into(), true);
             };
             match sqlx::query(
-                "INSERT INTO ticket_notes (ticket_id, author_email, author_name, body, created_at) VALUES (?, 'mcp@embayu', 'AI assistant', ?, ?)",
+                "INSERT INTO ticket_notes (ticket_id, author_email, author_name, body, created_at) VALUES (?, ?, ?, ?, ?)",
             )
             .bind(tid)
+            .bind(&actor.email)
+            .bind(format!("{} (via AI)", actor.name))
             .bind(&note)
             .bind(now_utc())
             .execute(&app.db)
@@ -3117,30 +3496,58 @@ async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value) -> serde
     }
 }
 
-async fn mcp_endpoint(State(app): State<App>, headers: HeaderMap, body: String) -> Response {
-    if app.mcp_token.is_empty() {
-        return (StatusCode::SERVICE_UNAVAILABLE, "MCP is not configured").into_response();
+async fn mcp_unauthorized(app: &App) -> Response {
+    let meta = format!("{}/.well-known/oauth-protected-resource", app_url());
+    let www = format!("Bearer resource_metadata=\"{meta}\", error=\"invalid_token\"");
+    let mut resp = (
+        StatusCode::UNAUTHORIZED,
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::json!({"error": "invalid_token", "error_description": "Authorize through OAuth to use this MCP server"}).to_string(),
+    )
+        .into_response();
+    if let Ok(v) = HeaderValue::from_str(&www) {
+        resp.headers_mut().insert(header::WWW_AUTHENTICATE, v);
     }
-    let auth = headers
+    resp
+}
+
+async fn mcp_endpoint(State(app): State<App>, headers: HeaderMap, body: String) -> Response {
+    let auth_hdr = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let expected = format!("Bearer {}", app.mcp_token);
-    if auth.len() != expected.len()
-        || auth
-            .as_bytes()
-            .iter()
-            .zip(expected.as_bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            != 0
-    {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::CONTENT_TYPE, "application/json")],
-            serde_json::json!({"error": "unauthorized"}).to_string(),
-        )
-            .into_response();
+    let token = auth_hdr.strip_prefix("Bearer ").or_else(|| auth_hdr.strip_prefix("bearer ")).unwrap_or("").trim();
+    if token.is_empty() {
+        return mcp_unauthorized(&app).await;
     }
+    let row = sqlx::query("SELECT t.user_id, t.scope, t.expires_at, u.email, u.name, u.is_admin FROM oauth_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?")
+        .bind(sha256_hex(token))
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        return mcp_unauthorized(&app).await;
+    };
+    let expires_at: NaiveDateTime = row.get("expires_at");
+    if expires_at <= now_utc() {
+        return mcp_unauthorized(&app).await;
+    }
+    {
+        let _ = sqlx::query("DELETE FROM oauth_tokens WHERE expires_at <= ? AND (refresh_expires_at IS NULL OR refresh_expires_at <= ?)")
+            .bind(now_utc())
+            .bind(now_utc())
+            .execute(&app.db)
+            .await;
+    }
+    let email: String = row.get("email");
+    let name: Option<String> = row.get("name");
+    let actor = AuthUser {
+        id: row.get("user_id"),
+        name: name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| email.split('@').next().unwrap_or("JMB member").to_string()),
+        email,
+        is_admin: row.get::<i8, _>("is_admin") != 0,
+    };
     let req: serde_json::Value = match serde_json::from_str(&body) {
         Ok(v) => v,
         Err(_) => return rpc_err(serde_json::Value::Null, -32700, "Parse error"),
@@ -3174,24 +3581,594 @@ async fn mcp_endpoint(State(app): State<App>, headers: HeaderMap, body: String) 
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(serde_json::json!({}));
-            let result = mcp_call_tool(&app, name, &args).await;
+            let result = mcp_call_tool(&app, name, &args, &actor).await;
             rpc_ok(id, result)
         }
         other => rpc_err(id, -32601, &format!("Method not found: {other}")),
     }
 }
 
-async fn mcp_info(State(app): State<App>, user: AuthUser) -> Response {
+async fn mcp_info(State(app): State<App>, user: AuthUser, Query(_q): Query<serde_json::Value>) -> Response {
+    let rows = sqlx::query("SELECT DISTINCT c.client_name, c.client_id FROM oauth_tokens t JOIN oauth_clients c ON c.client_id = t.client_id WHERE t.user_id = ?")
+        .bind(user.id)
+        .fetch_all(&app.db)
+        .await
+        .unwrap_or_default();
+    let clients: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| serde_json::json!({"name": r.get::<String, _>("client_name")}))
+        .collect();
+    let extra = context! {
+        mcp_url => format!("{}/mcp", app_url()),
+        clients => clients,
+    };
+    render(&app, "mcp.html", page_ctx(&app, &user, "mcp", extra).await)
+}
+
+async fn mcp_revoke(State(app): State<App>, user: AuthUser) -> Response {
+    let _ = sqlx::query("DELETE FROM oauth_tokens WHERE user_id = ?")
+        .bind(user.id)
+        .execute(&app.db)
+        .await;
+    Redirect::to("/mcp-info?revoked=1").into_response()
+}
+
+// ---------------- password reset & email login code ----------------
+
+#[derive(Deserialize)]
+struct EmailForm {
+    email: String,
+}
+
+async fn forgot_get(State(app): State<App>) -> Response {
+    render(&app, "forgot.html", context! { error => Option::<String>::None, sent => false })
+}
+
+async fn forgot_post(State(app): State<App>, Form(form): Form<EmailForm>) -> Response {
+    let email = form.email.trim().to_lowercase();
+    let user = sqlx::query("SELECT id, name FROM users WHERE email = ?")
+        .bind(&email)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    if let Some(u) = user {
+        let name: String = u.get::<Option<String>, _>("name").unwrap_or_else(|| "JMB member".to_string());
+        let token = rand_hex(32);
+        let now = now_utc();
+        let exp = now + chrono::Duration::minutes(30);
+        let _ = sqlx::query("DELETE FROM auth_codes WHERE email = ? AND purpose = 'reset' AND used = 0")
+            .bind(&email)
+            .execute(&app.db)
+            .await;
+        let _ = sqlx::query(
+            "INSERT INTO auth_codes (email, purpose, token_hash, expires_at, created_at) VALUES (?, 'reset', ?, ?, ?)",
+        )
+        .bind(&email)
+        .bind(sha256_hex(&token))
+        .bind(exp)
+        .bind(now)
+        .execute(&app.db)
+        .await;
+        let link = format!("{}/reset?token={}", app_url(), token);
+        let html = email_wrap(
+            "Reset your password",
+            &format!("Hi {}, we received a request to reset the password for your Embayu Tickets account. This link is valid for 30 minutes and can be used once.", name),
+            "",
+            Some(("Choose a new password", &link)),
+            "If you did not request a password reset, you can ignore this email — your password stays unchanged.",
+        );
+        let plain = format!("Hi {name},\n\nReset your Embayu Tickets password using this link (valid 30 minutes):\n{link}\n\nIf you did not request this, ignore this email.");
+        if let Err(e) = send_email(&email, &name, "Reset your Embayu Tickets password", &plain, &html).await {
+            eprintln!("reset email failed: {e:#}");
+        }
+    }
+    render(&app, "forgot.html", context! { error => Option::<String>::None, sent => true })
+}
+
+#[derive(Deserialize)]
+struct TokenQuery {
+    token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ResetForm {
+    token: String,
+    password: String,
+    confirm: String,
+}
+
+async fn valid_reset_token(app: &App, token: &str) -> Option<(i64, String)> {
+    if token.is_empty() {
+        return None;
+    }
+    sqlx::query("SELECT id, email FROM auth_codes WHERE token_hash = ? AND purpose = 'reset' AND used = 0 AND expires_at > ?")
+        .bind(sha256_hex(token))
+        .bind(now_utc())
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten()
+        .map(|r| (r.get::<i64, _>("id"), r.get::<String, _>("email")))
+}
+
+async fn reset_get(State(app): State<App>, Query(q): Query<TokenQuery>) -> Response {
+    let token = q.token.unwrap_or_default();
+    let valid = valid_reset_token(&app, &token).await.is_some();
     render(
         &app,
-        "mcp.html",
+        "reset.html",
         context! {
-            mcp_url => "https://ticket.embayu.com.my/mcp",
-            mcp_token => app.mcp_token,
-            user_name => user.name,
-            user_is_admin => user.is_admin,
+            token => token,
+            valid => valid,
+            error => Option::<String>::None,
         },
     )
+}
+
+async fn reset_post(State(app): State<App>, Form(form): Form<ResetForm>) -> Response {
+    let Some((cid, email)) = valid_reset_token(&app, &form.token).await else {
+        return render(&app, "reset.html", context! { token => form.token, valid => false, error => Some("This reset link is invalid or has expired. Request a new one.".to_string()) });
+    };
+    if form.password.chars().count() < 8 {
+        return render(&app, "reset.html", context! { token => form.token, valid => true, error => Some("Password must be at least 8 characters.".to_string()) });
+    }
+    if form.password != form.confirm {
+        return render(&app, "reset.html", context! { token => form.token, valid => true, error => Some("Passwords do not match.".to_string()) });
+    }
+    let hash = hash_password(&form.password);
+    let _ = sqlx::query("UPDATE users SET pass_hash = ? WHERE email = ?")
+        .bind(&hash)
+        .bind(&email)
+        .execute(&app.db)
+        .await;
+    let _ = sqlx::query("UPDATE auth_codes SET used = 1 WHERE id = ?").bind(cid).execute(&app.db).await;
+    let _ = sqlx::query("UPDATE auth_codes SET used = 1 WHERE email = ? AND purpose = 'reset'").bind(&email).execute(&app.db).await;
+    Redirect::to("/login?ok=password").into_response()
+}
+
+async fn login_code_get(State(app): State<App>) -> Response {
+    render(
+        &app,
+        "login_code.html",
+        context! { step => "request", email => "", error => Option::<String>::None, next => "" },
+    )
+}
+
+async fn login_code_post(State(app): State<App>, Form(form): Form<EmailForm>) -> Response {
+    let email = form.email.trim().to_lowercase();
+    let user = sqlx::query("SELECT id, name FROM users WHERE email = ?")
+        .bind(&email)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let now = now_utc();
+    let recent: i64 = sqlx::query("SELECT COUNT(*) AS c FROM auth_codes WHERE email = ? AND purpose = 'login' AND created_at > ?")
+        .bind(&email)
+        .bind(now - chrono::Duration::minutes(10))
+        .fetch_one(&app.db)
+        .await
+        .map(|r| r.get::<i64, _>("c"))
+        .unwrap_or(0);
+    if recent >= 3 {
+        return render(
+            &app,
+            "login_code.html",
+            context! { step => "request", email => email, error => Some("A code was just sent. Please wait a few minutes before requesting another.".to_string()), next => "" },
+        );
+    }
+    if let Some(u) = user {
+        let name: String = u.get::<Option<String>, _>("name").unwrap_or_else(|| "JMB member".to_string());
+        let code = rand_digits(6);
+        let _ = sqlx::query("UPDATE auth_codes SET used = 1 WHERE email = ? AND purpose = 'login' AND used = 0")
+            .bind(&email)
+            .execute(&app.db)
+            .await;
+        let _ = sqlx::query(
+            "INSERT INTO auth_codes (email, purpose, token_hash, expires_at, created_at) VALUES (?, 'login', ?, ?, ?)",
+        )
+        .bind(&email)
+        .bind(sha256_hex(&code))
+        .bind(now + chrono::Duration::minutes(10))
+        .bind(now)
+        .execute(&app.db)
+        .await;
+        let html = email_wrap(
+            "Your sign-in code",
+            &format!("Hi {}, enter this code to sign in to Embayu Tickets.", name),
+            &format!(r#"<div style="margin:18px 0;padding:18px;border:1px solid #d5dde3;border-radius:12px;background:#f7f9fa;text-align:center"><span style="font-family:'Courier New',monospace;font-size:34px;font-weight:700;letter-spacing:10px;color:#101820">{code}</span></div><p style="margin:0 0 14px;font-family:'Segoe UI',Arial,sans-serif;font-size:14px;color:#4c5864">The code expires in 10 minutes.</p>"#),
+            None,
+            "If you did not try to sign in, someone may be trying to access this account — you can ignore this email, the code cannot be used without access to this inbox.",
+        );
+        let plain = format!("Hi {name},\n\nYour Embayu Tickets sign-in code is: {code}\nIt expires in 10 minutes.\n\nIf you did not request this, ignore this email.");
+        if let Err(e) = send_email(&email, &name, "Your Embayu Tickets sign-in code", &plain, &html).await {
+            eprintln!("login code email failed: {e:#}");
+        }
+    }
+    render(
+        &app,
+        "login_code.html",
+        context! { step => "code", email => email, error => Option::<String>::None, next => "" },
+    )
+}
+
+#[derive(Deserialize)]
+struct CodeVerifyForm {
+    email: String,
+    code: String,
+}
+
+async fn login_code_verify(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Form(form): Form<CodeVerifyForm>,
+) -> Response {
+    let ip = client_ip(&headers);
+    let now_i = unix_now();
+    {
+        let map = app.login_guard.lock().unwrap();
+        if let Some(e) = map.get(&ip) {
+            if e.blocked_until > now_i {
+                let mins = ((e.blocked_until - now_i) / 60).max(1);
+                return render(&app, "login_code.html", context! { step => "code", email => form.email.clone(), error => Some(format!("Too many attempts. Try again in {mins} minute(s).")), next => "" });
+            }
+        }
+    }
+    let email = form.email.trim().to_lowercase();
+    let code = form.code.trim().to_string();
+    let row = sqlx::query("SELECT id, attempts FROM auth_codes WHERE email = ? AND purpose = 'login' AND used = 0 AND expires_at > ? ORDER BY id DESC LIMIT 1")
+        .bind(&email)
+        .bind(now_utc())
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let ok = if let Some(r) = &row {
+        let attempts: i32 = r.get("attempts");
+        let cid: i64 = r.get("id");
+        if code.len() == 6 && sha256_hex(&code) == sqlx::query("SELECT token_hash FROM auth_codes WHERE id = ?").bind(cid).fetch_one(&app.db).await.map(|x| x.get::<String, _>("token_hash")).unwrap_or_default() {
+            let _ = sqlx::query("UPDATE auth_codes SET used = 1 WHERE id = ?").bind(cid).execute(&app.db).await;
+            true
+        } else {
+            let _ = sqlx::query("UPDATE auth_codes SET attempts = attempts + 1 WHERE id = ?").bind(cid).execute(&app.db).await;
+            if attempts + 1 >= 5 {
+                let _ = sqlx::query("UPDATE auth_codes SET used = 1 WHERE id = ?").bind(cid).execute(&app.db).await;
+            }
+            false
+        }
+    } else {
+        false
+    };
+    if !ok {
+        {
+            let mut map = app.login_guard.lock().unwrap();
+            let e = map.entry(ip).or_insert(LoginGuard { fails: 0, first: now_i, blocked_until: 0 });
+            if now_i - e.first > 900 {
+                e.fails = 0;
+                e.first = now_i;
+                e.blocked_until = 0;
+            }
+            e.fails += 1;
+            if e.fails >= 3 {
+                e.blocked_until = now_i + 900;
+            }
+        }
+        return render(&app, "login_code.html", context! { step => "code", email => form.email.clone(), error => Some("That code is incorrect or has expired. Request a new code if needed.".to_string()), next => "" });
+    }
+    app.login_guard.lock().unwrap().remove(&ip);
+    let uid: i64 = sqlx::query("SELECT id FROM users WHERE email = ?")
+        .bind(&email)
+        .fetch_one(&app.db)
+        .await
+        .map(|r| r.get("id"))
+        .unwrap_or(0);
+    if uid == 0 {
+        return Redirect::to("/login").into_response();
+    }
+    session_response(&app, uid, "/")
+}
+
+// ---------------- OAuth 2.1 for MCP ----------------
+
+fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
+    (status, [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], body.to_string()).into_response()
+}
+
+async fn protected_resource_metadata(State(_app): State<App>) -> Response {
+    json_response(
+        StatusCode::OK,
+        serde_json::json!({
+            "resource": app_url(),
+            "authorization_servers": [app_url()],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": ["tickets:read", "tickets:write"]
+        }),
+    )
+}
+
+async fn auth_server_metadata(State(_app): State<App>) -> Response {
+    let base = app_url();
+    json_response(
+        StatusCode::OK,
+        serde_json::json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{base}/oauth/authorize"),
+            "token_endpoint": format!("{base}/oauth/token"),
+            "registration_endpoint": format!("{base}/oauth/register"),
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "code_challenge_methods_supported": ["S256"],
+            "scopes_supported": ["tickets:read", "tickets:write"]
+        }),
+    )
+}
+
+async fn oauth_register(State(app): State<App>, Json(body): Json<serde_json::Value>) -> Response {
+    let name = body.get("client_name").and_then(|v| v.as_str()).unwrap_or("MCP client").trim().to_string();
+    let name = if name.is_empty() { "MCP client".to_string() } else { name.chars().take(160).collect() };
+    let uris: Vec<String> = match body.get("redirect_uris") {
+        Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect(),
+        Some(serde_json::Value::String(s)) => vec![s.clone()],
+        _ => vec![],
+    };
+    let uris: Vec<String> = uris.into_iter().filter(|u| u.starts_with("https://") || u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost")).collect();
+    if uris.is_empty() {
+        return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error":"invalid_redirect_uri","error_description":"redirect_uris must be https:// or http://localhost URLs"}));
+    }
+    let client_id = format!("mcp_{}", rand_hex(12));
+    let _ = sqlx::query("INSERT INTO oauth_clients (client_id, client_name, redirect_uris, created_at) VALUES (?, ?, ?, ?)")
+        .bind(&client_id)
+        .bind(&name)
+        .bind(uris.join("\n"))
+        .bind(now_utc())
+        .execute(&app.db)
+        .await;
+    json_response(
+        StatusCode::CREATED,
+        serde_json::json!({
+            "client_id": client_id,
+            "client_name": name,
+            "redirect_uris": uris,
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none"
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+struct OAuthAuthorizeQuery {
+    response_type: Option<String>,
+    client_id: Option<String>,
+    redirect_uri: Option<String>,
+    state: Option<String>,
+    code_challenge: Option<String>,
+    code_challenge_method: Option<String>,
+    scope: Option<String>,
+}
+
+async fn current_user(app: &App, headers: &HeaderMap) -> Option<AuthUser> {
+    let tok = cookie_value(headers, "tk_sess")?;
+    let (uid, exp) = verify_token(&app.secret, &tok)?;
+    if exp < unix_now() {
+        return None;
+    }
+    let row = sqlx::query("SELECT email, name, is_admin FROM users WHERE id = ?")
+        .bind(uid)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten()?;
+    let email: String = row.get("email");
+    let name: Option<String> = row.get("name");
+    Some(AuthUser {
+        id: uid,
+        name: name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| email.split('@').next().unwrap_or("JMB member").to_string()),
+        email,
+        is_admin: row.get::<i8, _>("is_admin") != 0,
+    })
+}
+
+async fn oauth_authorize_get(
+    State(app): State<App>,
+    headers: HeaderMap,
+    uri: axum::extract::OriginalUri,
+    Query(q): Query<OAuthAuthorizeQuery>,
+) -> Response {
+    if current_user(&app, &headers).await.is_none() {
+        let orig = format!("{}", uri.0);
+        return Redirect::to(&format!("/login?next={}", url_encode(&orig))).into_response();
+    }
+    let client_id = q.client_id.clone().unwrap_or_default();
+    let redirect_uri = q.redirect_uri.clone().unwrap_or_default();
+    let row = sqlx::query("SELECT client_name, redirect_uris FROM oauth_clients WHERE client_id = ?")
+        .bind(&client_id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        return (StatusCode::BAD_REQUEST, "Unknown OAuth client. Register again from your AI client.").into_response();
+    };
+    let uris: Vec<String> = row.get::<String, _>("redirect_uris").split('\n').map(|s| s.to_string()).collect();
+    if !uris.iter().any(|u| u == &redirect_uri) {
+        return (StatusCode::BAD_REQUEST, "redirect_uri does not match the registered client.").into_response();
+    }
+    if q.response_type.as_deref() != Some("code") {
+        return (StatusCode::BAD_REQUEST, "response_type must be code").into_response();
+    }
+    if q.code_challenge.as_deref().unwrap_or("").is_empty() || q.code_challenge_method.as_deref() != Some("S256") {
+        return (StatusCode::BAD_REQUEST, "PKCE with S256 code_challenge is required").into_response();
+    }
+    let scope = q.scope.clone().unwrap_or_else(|| "tickets:read tickets:write".to_string());
+    render(
+        &app,
+        "consent.html",
+        context! {
+            client_name => row.get::<String, _>("client_name"),
+            client_id => client_id,
+            redirect_uri => redirect_uri,
+            state => q.state.clone().unwrap_or_default(),
+            code_challenge => q.code_challenge.clone().unwrap_or_default(),
+            scope => scope,
+            user_name => current_user(&app, &headers).await.map(|u| u.name).unwrap_or_default(),
+        },
+    )
+}
+
+#[derive(Deserialize)]
+struct OAuthAuthorizeForm {
+    decision: String,
+    client_id: String,
+    redirect_uri: String,
+    state: Option<String>,
+    code_challenge: String,
+    scope: Option<String>,
+}
+
+fn with_query(base: &str, params: &[(&str, &str)]) -> String {
+    let sep = if base.contains('?') { "&" } else { "?" };
+    let qs: Vec<String> = params.iter().map(|(k, v)| format!("{}={}", k, url_encode(v))).collect();
+    format!("{base}{sep}{}", qs.join("&"))
+}
+
+async fn oauth_authorize_post(
+    State(app): State<App>,
+    user: AuthUser,
+    Form(form): Form<OAuthAuthorizeForm>,
+) -> Response {
+    let uris: Option<String> = sqlx::query("SELECT redirect_uris FROM oauth_clients WHERE client_id = ?")
+        .bind(&form.client_id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get("redirect_uris"));
+    let Some(uris) = uris else {
+        return (StatusCode::BAD_REQUEST, "Unknown OAuth client").into_response();
+    };
+    if !uris.split('\n').any(|u| u == form.redirect_uri) {
+        return (StatusCode::BAD_REQUEST, "redirect_uri mismatch").into_response();
+    }
+    if form.decision != "approve" {
+        return Redirect::to(&with_query(&form.redirect_uri, &[("error", "access_denied"), ("state", form.state.as_deref().unwrap_or(""))])).into_response();
+    }
+    let code = rand_hex(24);
+    let scope = form.scope.unwrap_or_else(|| "tickets:read tickets:write".to_string());
+    let _ = sqlx::query(
+        "INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, scope, code_challenge, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(sha256_hex(&code))
+    .bind(&form.client_id)
+    .bind(user.id)
+    .bind(&form.redirect_uri)
+    .bind(&scope)
+    .bind(&form.code_challenge)
+    .bind(now_utc() + chrono::Duration::minutes(5))
+    .bind(now_utc())
+    .execute(&app.db)
+    .await;
+    let st = form.state.unwrap_or_default();
+    let target = if st.is_empty() {
+        with_query(&form.redirect_uri, &[("code", &code)])
+    } else {
+        with_query(&form.redirect_uri, &[("code", &code), ("state", &st)])
+    };
+    Redirect::to(&target).into_response()
+}
+
+#[derive(Deserialize)]
+struct OAuthTokenForm {
+    grant_type: String,
+    code: Option<String>,
+    redirect_uri: Option<String>,
+    client_id: Option<String>,
+    code_verifier: Option<String>,
+    refresh_token: Option<String>,
+}
+
+async fn issue_oauth_tokens(app: &App, client_id: &str, user_id: i64, scope: &str) -> serde_json::Value {
+    let access = rand_hex(32);
+    let refresh = rand_hex(32);
+    let now = now_utc();
+    let _ = sqlx::query(
+        "INSERT INTO oauth_tokens (token_hash, refresh_hash, client_id, user_id, scope, expires_at, refresh_expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(sha256_hex(&access))
+    .bind(sha256_hex(&refresh))
+    .bind(client_id)
+    .bind(user_id)
+    .bind(scope)
+    .bind(now + chrono::Duration::hours(1))
+    .bind(now + chrono::Duration::days(30))
+    .bind(now)
+    .execute(&app.db)
+    .await;
+    serde_json::json!({
+        "access_token": access,
+        "token_type": "Bearer",
+        "expires_in": 3600,
+        "refresh_token": refresh,
+        "scope": scope
+    })
+}
+
+async fn oauth_token(State(app): State<App>, Form(form): Form<OAuthTokenForm>) -> Response {
+    match form.grant_type.as_str() {
+        "authorization_code" => {
+            let (Some(code), Some(redirect_uri), Some(client_id), Some(verifier)) = (form.code, form.redirect_uri, form.client_id, form.code_verifier) else {
+                return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error":"invalid_request"}));
+            };
+            let row = sqlx::query("SELECT user_id, redirect_uri, code_challenge, scope FROM oauth_codes WHERE code_hash = ? AND used = 0 AND expires_at > ?")
+                .bind(sha256_hex(&code))
+                .bind(now_utc())
+                .fetch_optional(&app.db)
+                .await
+                .ok()
+                .flatten();
+            let Some(row) = row else {
+                return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error":"invalid_grant","error_description":"code invalid, used or expired"}));
+            };
+            let stored_redirect: String = row.get("redirect_uri");
+            let challenge: String = row.get("code_challenge");
+            if stored_redirect != redirect_uri {
+                return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error":"invalid_grant","error_description":"redirect_uri mismatch"}));
+            }
+            let mut h = Sha256::new();
+            h.update(verifier.as_bytes());
+            let computed = b64_url_nopad(&h.finalize());
+            if computed != challenge {
+                return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error":"invalid_grant","error_description":"PKCE verification failed"}));
+            }
+            let _ = sqlx::query("UPDATE oauth_codes SET used = 1 WHERE code_hash = ?").bind(sha256_hex(&code)).execute(&app.db).await;
+            let out = issue_oauth_tokens(&app, &client_id, row.get::<i64, _>("user_id"), &row.get::<String, _>("scope")).await;
+            json_response(StatusCode::OK, out)
+        }
+        "refresh_token" => {
+            let (Some(refresh), Some(client_id)) = (form.refresh_token, form.client_id) else {
+                return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error":"invalid_request"}));
+            };
+            let row = sqlx::query("SELECT user_id, scope, client_id FROM oauth_tokens WHERE refresh_hash = ? AND refresh_expires_at > ?")
+                .bind(sha256_hex(&refresh))
+                .bind(now_utc())
+                .fetch_optional(&app.db)
+                .await
+                .ok()
+                .flatten();
+            let Some(row) = row else {
+                return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error":"invalid_grant","error_description":"refresh token invalid or expired"}));
+            };
+            if row.get::<String, _>("client_id") != client_id {
+                return json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error":"invalid_grant"}));
+            }
+            let _ = sqlx::query("DELETE FROM oauth_tokens WHERE refresh_hash = ?").bind(sha256_hex(&refresh)).execute(&app.db).await;
+            let out = issue_oauth_tokens(&app, &client_id, row.get::<i64, _>("user_id"), &row.get::<String, _>("scope")).await;
+            json_response(StatusCode::OK, out)
+        }
+        _ => json_response(StatusCode::BAD_REQUEST, serde_json::json!({"error":"unsupported_grant_type"})),
+    }
 }
 
 // ---------------- own account ----------------
@@ -3218,10 +4195,7 @@ async fn account_get(
     user: AuthUser,
     Query(q): Query<AccountQuery>,
 ) -> Response {
-    render(
-        &app,
-        "account.html",
-        context! {
+    let extra = context! {
             user_name => user.name,
             user_email => user.email,
             user_is_admin => user.is_admin,
@@ -3235,7 +4209,11 @@ async fn account_get(
                 Some("short") => Some("New password must be at least 8 characters.".to_string()),
                 _ => None,
             },
-        },
+        };
+    render(
+        &app,
+        "account.html",
+        page_ctx(&app, &user, "account", extra).await,
     )
 }
 
@@ -3333,10 +4311,7 @@ async fn members_get(State(app): State<App>, user: AuthUser, Query(q): Query<Mem
             created_text: fmt_when(created),
         });
     }
-    render(
-        &app,
-        "members.html",
-        context! {
+    let extra = context! {
             members => members,
             error => match q.err.as_deref() {
                 Some("duplicate") => Some("That email already has an account.".to_string()),
@@ -3349,7 +4324,11 @@ async fn members_get(State(app): State<App>, user: AuthUser, Query(q): Query<Mem
             user_id => user.id,
             user_name => user.name,
             user_is_admin => user.is_admin,
-        },
+        };
+    render(
+        &app,
+        "members.html",
+        page_ctx(&app, &user, "members", extra).await,
     )
 }
 
@@ -3459,6 +4438,46 @@ async fn run_migrations(db: &MySqlPool) -> anyhow::Result<()> {
             KEY idx_att_message (message_id),
             KEY idx_att_ticket (ticket_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS auth_codes (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            email VARCHAR(255) NOT NULL,
+            purpose VARCHAR(16) NOT NULL,
+            token_hash CHAR(64) NOT NULL,
+            attempts INT NOT NULL DEFAULT 0,
+            expires_at DATETIME NOT NULL,
+            used TINYINT(1) NOT NULL DEFAULT 0,
+            created_at DATETIME NOT NULL,
+            KEY idx_auth_email (email, purpose)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS oauth_clients (
+            client_id VARCHAR(64) PRIMARY KEY,
+            client_name VARCHAR(160) NOT NULL,
+            redirect_uris TEXT NOT NULL,
+            created_at DATETIME NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS oauth_codes (
+            code_hash CHAR(64) PRIMARY KEY,
+            client_id VARCHAR(64) NOT NULL,
+            user_id BIGINT NOT NULL,
+            redirect_uri VARCHAR(500) NOT NULL,
+            scope VARCHAR(160) NOT NULL,
+            code_challenge VARCHAR(128) NOT NULL,
+            expires_at DATETIME NOT NULL,
+            used TINYINT(1) NOT NULL DEFAULT 0,
+            created_at DATETIME NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS oauth_tokens (
+            token_hash CHAR(64) PRIMARY KEY,
+            refresh_hash CHAR(64) NULL,
+            client_id VARCHAR(64) NOT NULL,
+            user_id BIGINT NOT NULL,
+            scope VARCHAR(160) NOT NULL,
+            expires_at DATETIME NOT NULL,
+            refresh_expires_at DATETIME NULL,
+            created_at DATETIME NOT NULL,
+            KEY idx_oauth_refresh (refresh_hash),
+            KEY idx_oauth_user (user_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
     ];
     for s in stmts {
         sqlx::query(s).execute(db).await?;
@@ -3562,6 +4581,17 @@ fn build_templates() -> Environment<'static> {
         .unwrap();
     env.add_template("account.html", include_str!("../templates/account.html"))
         .unwrap();
+    for (name, src) in [
+        ("shell_base.html", include_str!("../templates/shell_base.html")),
+        ("_topbar.html", include_str!("../templates/_topbar.html")),
+        ("_sidebar.html", include_str!("../templates/_sidebar.html")),
+        ("forgot.html", include_str!("../templates/forgot.html")),
+        ("reset.html", include_str!("../templates/reset.html")),
+        ("login_code.html", include_str!("../templates/login_code.html")),
+        ("consent.html", include_str!("../templates/consent.html")),
+    ] {
+        env.add_template(name, src).unwrap();
+    }
     env
 }
 
@@ -3638,6 +4668,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/att/{id}", get(attachment_download))
         .route("/mcp", post(mcp_endpoint))
         .route("/mcp-info", get(mcp_info))
+        .route("/mcp-info/revoke", post(mcp_revoke))
+        .route("/forgot", get(forgot_get).post(forgot_post))
+        .route("/reset", get(reset_get).post(reset_post))
+        .route("/login-code", get(login_code_get).post(login_code_post))
+        .route("/login-code/verify", post(login_code_verify))
+        .route("/.well-known/oauth-protected-resource", get(protected_resource_metadata))
+        .route("/.well-known/oauth-protected-resource/mcp", get(protected_resource_metadata))
+        .route("/.well-known/oauth-authorization-server", get(auth_server_metadata))
+        .route("/oauth/register", post(oauth_register))
+        .route("/oauth/authorize", get(oauth_authorize_get).post(oauth_authorize_post))
+        .route("/oauth/token", post(oauth_token))
         .route("/members", get(members_get).post(members_post))
         .route("/members/{id}/name", post(member_name))
         .route("/members/{id}/admin", post(member_admin))

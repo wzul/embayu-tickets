@@ -1,0 +1,40 @@
+<aside class="sidebar">
+  <div class="side-group">
+    <div class="side-h">Status</div>
+    <a class="side-item {% if active == 'mail' and f == 'all' %}on{% endif %}" href="/?f=all">All mail <span class="n">{{ all_count }}</span></a>
+    <a class="side-item {% if active == 'mail' and f == 'wait' %}on{% endif %}" href="/?f=wait">Unanswered <span class="n">{{ open_count }}</span></a>
+    <a class="side-item {% if active == 'mail' and f == 'late' %}on{% endif %}" href="/?f=late">Overdue <span class="n">{{ late_count }}</span></a>
+    <a class="side-item {% if active == 'mail' and f == 'done' %}on{% endif %}" href="/?f=done">Replied <span class="n">{{ replied_count }}</span></a>
+    <a class="side-item {% if active == 'mail' and f == 'closed' %}on{% endif %}" href="/?f=closed">Closed <span class="n">{{ closed_count }}</span></a>
+  </div>
+
+  {% if all_tags|length > 0 %}
+  <div class="side-group">
+    <div class="side-h">Tags</div>
+    {% for tg in all_tags %}
+    <a class="side-item {% if active == 'mail' and tag_sel == tg[0] %}on{% endif %}" href="/?tag={{ tg[0]|urlq }}">{{ tg[0] }} <span class="n">{{ tg[1] }}</span></a>
+    {% endfor %}
+    {% if active == 'mail' and tag_sel %}<a class="side-clear" href="/?f={{ f }}">Clear tag filter</a>{% endif %}
+  </div>
+  {% endif %}
+
+  <div class="side-group">
+    <div class="side-h">Date</div>
+    <a class="side-item {% if active == 'mail' and from == today and to == today %}on{% endif %}" href="/?from={{ today }}&to={{ today }}">Today</a>
+    <a class="side-item {% if active == 'mail' and from == quick_7 %}on{% endif %}" href="/?from={{ quick_7 }}&to={{ today }}">Last 7 days</a>
+    <a class="side-item {% if active == 'mail' and from == quick_30 %}on{% endif %}" href="/?from={{ quick_30 }}&to={{ today }}">Last 30 days</a>
+    <form class="side-dates" method="get" action="/">
+      {% if f %}<input type="hidden" name="f" value="{{ f }}">{% endif %}
+      {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+      {% if tag_sel %}<input type="hidden" name="tag" value="{{ tag_sel }}">{% endif %}
+      <label class="date-label" for="f-from">From</label>
+      <input id="f-from" type="date" name="from" value="{{ from }}">
+      <label class="date-label" for="f-to">To</label>
+      <input id="f-to" type="date" name="to" value="{{ to }}">
+      <button type="submit" class="btn-tiny">Apply</button>
+    </form>
+    {% if active == 'mail' and (q or from or to or tag_sel) %}<a class="side-clear" href="/">Clear all filters</a>{% endif %}
+  </div>
+
+  <div class="side-foot"><a href="/account"><!--email_off-->{{ user_name }}<!--/email_off--></a><br><a href="/account" class="side-account">Account settings</a></div>
+</aside>

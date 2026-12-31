@@ -1,58 +1,50 @@
-{% extends "base.html" %}
+{% extends "shell_base.html" %}
 {% block title %}MCP access — Embayu Tickets{% endblock %}
-{% block body %}
-<div id="app-root"><div class="page">
-  <div class="card pad">
-    <div class="topnav">
-      <a class="brand" href="/" aria-label="Embayu Condominium">
-      <svg class="embayu-mark" viewBox="0 0 64 64" role="img" aria-hidden="true" focusable="false">
-        <rect x="5" y="24" width="14" height="26" rx="1.4" fill="#3b5a74"/>
-        <rect x="22" y="12" width="15" height="38" rx="1.4" fill="#3b5a74"/>
-        <rect x="40" y="19" width="14" height="31" rx="1.4" fill="#3b5a74"/>
-        <rect x="21.6" y="42.8" width="15.8" height="7.2" rx="3.6" fill="#3fbcd0"/>
-        <rect x="5" y="50" width="54" height="6" rx="1.8" fill="#1d2b3a"/>
-        <rect x="5" y="50" width="54" height="1.9" rx="0.95" fill="#8fbf73"/>
-      </svg>
-      <span class="embayu-wm" aria-label="EMBAYU CONDOMINIUM"><b>EMBAYU</b><i> CONDOMINIUM</i></span>
-    </a>
-      <div class="navlinks">
-        <a href="/">All mail</a>
-        <a href="/ringkasan">Daily summary</a>
-        <a href="/laporan">Monthly report</a>
-        <a href="/mcp-info" class="active">MCP</a>
-        <a href="/account">My account</a>
-        {% if user_is_admin %}<a href="/members" class="">Members</a>{% endif %}
-        <a href="/logout">Log out</a>
-      </div>
-    </div>
-    <h1 class="serif">MCP access</h1>
-    <p class="note-plain" style="margin-top:0">Connect any AI assistant that supports MCP (remote HTTP server) to read and manage Embayu Tickets without opening the portal.</p>
-
-    <div class="summary-box">
-      <div class="kicker">Server URL</div>
-      <div class="copyrow"><code id="mcp-url">{{ mcp_url }}</code><button type="button" class="btn small" onclick="navigator.clipboard.writeText(document.getElementById('mcp-url').textContent);this.textContent='Copied'">Copy link</button></div>
-      <div class="kicker" style="margin-top:12px">Authorization header</div>
-      <div class="copyrow"><code id="mcp-token" data-token="Bearer {{ mcp_token }}" data-masked="true">Bearer ••••••••••••••••••••••••</code><button type="button" class="btn small ghost" onclick="var c=document.getElementById('mcp-token');if(c.dataset.masked==='true'){c.textContent=c.dataset.token;c.dataset.masked='false';this.textContent='Hide';}else{c.textContent='Bearer ••••••••••••••••••••••••';c.dataset.masked='true';this.textContent='Show';}">Show</button><button type="button" class="btn small" onclick="navigator.clipboard.writeText(document.getElementById('mcp-token').dataset.token);this.textContent='Copied'">Copy token</button></div>
-      <div class="note-empty" style="margin-top:8px">Keep this token private. Anyone with it can read tickets and change statuses, notes and tags.</div>
-    </div>
-
-    <div class="rep-sec">
-      <div class="kicker">What the assistant can do</div>
-      <ul class="mcp-list">
-        <li><code>list_tickets</code> — list or search tickets by status (open, overdue, replied, closed), text, tag or date range</li>
-        <li><code>get_ticket</code> — full email thread, reply status, JMB notes and attachments for one ticket</li>
-        <li><code>daily_summary</code> — the day's numbers plus the AI digest (generates it if needed)</li>
-        <li><code>monthly_report</code> — volumes, reply rate, average reply time, by tag and by day</li>
-        <li><code>add_note</code> — add an internal JMB note to a ticket</li>
-        <li><code>set_ticket_status</code> — set a ticket to open, replied or closed</li>
-        <li><code>add_tag</code> — tag a ticket (Lift, Plumbing, Hall booking, Finance…)</li>
-      </ul>
-    </div>
-
-    <div class="rep-sec">
-      <div class="kicker">How to connect</div>
-      <p class="note-plain">In your AI client (Claude, ChatGPT desktop, Cursor, etc.) add a custom MCP connector with the Server URL above and the header <code>Authorization: Bearer &lt;token&gt;</code>. No install needed — it runs on the same server as the portal.</p>
-    </div>
+{% block content %}
+<div class="content-inner">
+  <div class="page-head">
+    <div><div class="kicker">For members who use AI</div><h1 class="page-title">MCP access</h1></div>
   </div>
-</div></div>
+  <p class="lead">Connect Claude, ChatGPT desktop, Cursor or any MCP client. You sign in here with your JMB account and approve access in the browser — there is no key to copy or paste.</p>
+
+  <div class="panel">
+    <div class="panel-head"><div class="kicker">Connector URL</div></div>
+    <div class="copyrow"><code id="mcp-url">{{ mcp_url }}</code><button type="button" class="btn small" onclick="navigator.clipboard.writeText(document.getElementById('mcp-url').textContent);this.textContent='Copied'">Copy link</button></div>
+    <p class="note-plain" style="margin:10px 0 0">Authentication uses OAuth 2.1 with PKCE. Your AI client registers itself and opens this portal for you to approve — access tokens last 1 hour and refresh automatically.</p>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><div class="kicker">How to connect</div></div>
+    <ol class="steps-list">
+      <li><b>Add the connector</b> — in your AI client add a remote MCP server with the URL above.</li>
+      <li><b>Sign in &amp; approve</b> — the browser opens Embayu Tickets; sign in with your account and approve the request.</li>
+      <li><b>Ask away</b> — the assistant can now use the tools above on your behalf.</li>
+    </ol>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><div class="kicker">What the assistant can do</div></div>
+    <ul class="mcp-list">
+      <li><code>list_tickets</code> — list or search tickets by status (open, overdue, replied, closed), text, tag or date range</li>
+      <li><code>get_ticket</code> — full email thread, reply status, JMB comments and attachments for one ticket</li>
+      <li><code>daily_summary</code> — the day's numbers plus the AI digest (generates it if needed)</li>
+      <li><code>monthly_report</code> — volumes, reply rate, average reply time, by tag and by day</li>
+      <li><code>add_note</code> — add a comment to a ticket (shown as your name, via AI)</li>
+      <li><code>set_ticket_status</code> — set a ticket to open, replied or closed</li>
+      <li><code>add_tag</code> — tag a ticket (Lift, Plumbing, Hall booking, Finance…)</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><div class="kicker">Your connected apps</div></div>
+    {% if clients|length > 0 %}
+      {% for c in clients %}<div class="simple-row"><div class="mid"><div class="who">{{ c.name }}</div></div></div>{% endfor %}
+      <form method="post" action="/mcp-info/revoke" data-confirm="Disconnect all AI apps for your account?" style="margin-top:12px">
+        <button type="submit" class="btn small danger">Disconnect all AI apps</button>
+      </form>
+    {% else %}
+      <div class="note-empty">No AI apps are connected to your account.</div>
+    {% endif %}
+  </div>
+</div>
 {% endblock %}

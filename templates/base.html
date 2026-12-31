@@ -57,6 +57,7 @@
   document.addEventListener('submit', async function(e){
     const f = e.target;
     if(!f || f.tagName !== 'FORM') return;
+    if(f.classList.contains('topsearch')){ e.preventDefault(); return; }
     if(e.defaultPrevented) return;
     const action = f.getAttribute('action') || location.pathname;
     if(action.indexOf('/logout') === 0) return;
@@ -69,7 +70,7 @@
       fd.forEach(function(v, k){ body.append(k, v); });
       let res;
       if(method === 'GET'){
-        res = await fetch(action + '?' + body.toString(), {headers:{'X-Live':'1'}, cache:'no-store'});
+        res = await fetch(action + (action.indexOf('?') >= 0 ? '&' : '?') + body.toString(), {headers:{'X-Live':'1'}, cache:'no-store'});
       } else {
         res = await fetch(action, {method:'POST', body: body.toString(), headers:{'X-Live':'1','Content-Type':'application/x-www-form-urlencoded'}, cache:'no-store'});
       }
@@ -87,6 +88,42 @@
     }catch(err){ try{ f.submit(); }catch(e2){} }
   });
   window.addEventListener('popstate', function(){ load(location.href, false, false); });
+
+  // ---- live search (debounced, updates only the list pane) ----
+  let searchTimer = null;
+  async function runSearch(si){
+    const qv = si.value.trim();
+    const url = new URL('/', location.origin);
+    const cur = new URLSearchParams(location.search);
+    ['f','from','to','tag'].forEach(function(k){ if(cur.get(k)) url.searchParams.set(k, cur.get(k)); });
+    if(qv) url.searchParams.set('q', qv);
+    const target = url.pathname + url.search;
+    try{
+      const res = await fetch(target, {headers:{'X-Live':'1'}, cache:'no-store'});
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const freshList = doc.getElementById('list-pane');
+      const curList = document.getElementById('list-pane');
+      if(freshList && curList){
+        curList.replaceWith(freshList);
+        try{ history.replaceState({}, '', target); }catch(e){}
+      } else {
+        await load(target, true, false);
+      }
+    }catch(e){}
+    const el = document.getElementById('search-input');
+    if(el){ el.focus(); try{ el.setSelectionRange(el.value.length, el.value.length); }catch(e){} }
+  }
+  document.addEventListener('input', function(e){
+    if(!e.target || e.target.id !== 'search-input') return;
+    clearTimeout(searchTimer);
+    const si = e.target;
+    searchTimer = setTimeout(function(){ runSearch(si); }, 220);
+  });
+  document.addEventListener('keydown', function(e){
+    if(e.key === 'Enter' && e.target && e.target.id === 'search-input'){ e.preventDefault(); }
+  });
+
   function setupPending(){
     if(pendingTimer){ clearInterval(pendingTimer); pendingTimer = null; }
     if(document.querySelector('[data-pending="1"]')){
