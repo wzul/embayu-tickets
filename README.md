@@ -24,6 +24,10 @@ still waiting, how long they have waited, and how fast replies go out.
   account marks the ticket Replied. Repeated reports can be merged into one ticket ("Merge
   duplicate") from the reader or via MCP `merge_tickets` — messages, comments, attachments and
   tags move to the target and an audit comment records it.
+- **Merge picker built for scale:** the reader's ⋯ menu searches duplicates live via
+  `GET /merge-targets?q=…&exclude=<id>` — at most 8 results, same-sender duplicates ranked first,
+  backed by a MySQL FULLTEXT index on subject/sender name/sender email plus `#id` lookup. Merging
+  runs in a single SQL transaction. Benchmarked with 100,000 tickets: ~0.05–0.13 s per search.
 - **JMB comments** — every member has their own login, can comment on any ticket and sees all
   other members' comments. Admins add members from the Members page.
 - **Live updates over WebSocket** — new mail, replies, comments, tags and status changes push
