@@ -627,6 +627,79 @@ fn collect_attachments(p: &mailparse::ParsedMail, out: &mut Vec<ParsedAttachment
     });
 }
 
+
+async fn invalidate_summary(app: &App, ts: NaiveDateTime) {
+    let day = myt(ts).format("%Y-%m-%d").to_string();
+    let _ = sqlx::query("DELETE FROM daily_summaries WHERE day = ?")
+        .bind(&day)
+        .execute(&app.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM kv WHERE k IN (?, ?)")
+        .bind(format!("sumgen:{day}"))
+        .bind(format!("sumfail:{day}"))
+        .execute(&app.db)
+        .await;
+}
+
+
+fn render_summary_md(text: &str) -> String {
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    }
+    fn inline(s: &str) -> String {
+        let e = esc(s);
+        let mut out = String::new();
+        let mut rest = e.as_str();
+        while let Some(i) = rest.find("**") {
+            out.push_str(&rest[..i]);
+            rest = &rest[i + 2..];
+            if let Some(j) = rest.find("**") {
+                out.push_str("<strong>");
+                out.push_str(&rest[..j]);
+                out.push_str("</strong>");
+                rest = &rest[j + 2..];
+            } else {
+                out.push_str("**");
+                break;
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+    let mut html = String::new();
+    let mut in_ul = false;
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        let trimmed = line.trim_start();
+        let bullet = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("• "));
+        if let Some(item) = bullet {
+            if !in_ul {
+                if !html.is_empty() { html.push('\n'); }
+                html.push_str("<ul>");
+                in_ul = true;
+            }
+            html.push_str("<li>");
+            html.push_str(&inline(item));
+            html.push_str("</li>");
+        } else {
+            if in_ul {
+                html.push_str("</ul>");
+                in_ul = false;
+            }
+            if !trimmed.is_empty() {
+                if !html.is_empty() && !html.ends_with('>') && !html.ends_with("</ul>") {
+                    html.push('\n');
+                }
+                html.push_str("<p>");
+                html.push_str(&inline(trimmed));
+                html.push_str("</p>");
+            }
+        }
+    }
+    if in_ul { html.push_str("</ul>"); }
+    html
+}
+
 fn notify(app: &App, kind: &str) {
     let _ = app.events.send(format!("{{\"type\":\"{kind}\"}}"));
 }
@@ -850,6 +923,7 @@ async fn process_mail(app: &App, raw: &[u8]) -> anyhow::Result<()> {
             ticket_id,
             m.attachments.len()
         );
+        invalidate_summary(app, now).await;
         notify(app, "inbox");
         return Ok(());
     }
@@ -903,6 +977,7 @@ async fn process_mail(app: &App, raw: &[u8]) -> anyhow::Result<()> {
         m.subject,
         m.attachments.len()
     );
+    invalidate_summary(app, now).await;
     notify(app, "inbox");
     Ok(())
 }
@@ -1848,6 +1923,13 @@ async fn set_status(
     if let Err(e) = res {
         eprintln!("set_status failed: {e}");
     } else {
+        if let Ok(Some(t)) = sqlx::query("SELECT received_at FROM tickets WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&app.db)
+            .await
+        {
+            invalidate_summary(&app, t.get::<NaiveDateTime, _>("received_at")).await;
+        }
         notify(&app, "inbox");
     }
     Redirect::to(&format!("/?sel={id}")).into_response()
@@ -1877,6 +1959,13 @@ async fn add_tag(
                 .execute(&app.db)
                 .await;
         }
+        if let Ok(Some(t)) = sqlx::query("SELECT received_at FROM tickets WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&app.db)
+            .await
+        {
+            invalidate_summary(&app, t.get::<NaiveDateTime, _>("received_at")).await;
+        }
         notify(&app, "inbox");
     }
     Redirect::to(&format!("/?sel={id}")).into_response()
@@ -1896,6 +1985,13 @@ async fn remove_tag(
     .bind(&name)
     .execute(&app.db)
     .await;
+    if let Ok(Some(t)) = sqlx::query("SELECT received_at FROM tickets WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await
+    {
+        invalidate_summary(&app, t.get::<NaiveDateTime, _>("received_at")).await;
+    }
     notify(&app, "inbox");
     Redirect::to(&format!("/?sel={id}")).into_response()
 }
@@ -2266,7 +2362,8 @@ async fn ringkasan_get(
             overdue_days => app.overdue_days,
             avg_text => avg_text,
             tickets => tickets,
-            summary => summary,
+            summary => summary.clone(),
+            summary_html => summary.as_deref().map(render_summary_md),
             pending => pending,
             is_today => day == today_myt(),
             user_name => user.name,
@@ -2895,6 +2992,13 @@ async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value) -> serde
             };
             match res {
                 Ok(r) if r.rows_affected() > 0 => {
+                    if let Ok(Some(t)) = sqlx::query("SELECT received_at FROM tickets WHERE id = ?")
+                        .bind(tid)
+                        .fetch_optional(&app.db)
+                        .await
+                    {
+                        invalidate_summary(app, t.get::<NaiveDateTime, _>("received_at")).await;
+                    }
                     notify(app, "inbox");
                     tool_text(format!("Ticket {tid} set to {status}."), false)
                 }
@@ -2914,6 +3018,13 @@ async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value) -> serde
                 let tag_id: i64 = row.get("id");
                 match sqlx::query("INSERT IGNORE INTO ticket_tags (ticket_id, tag_id) VALUES (?, ?)").bind(tid).bind(tag_id).execute(&app.db).await {
                     Ok(_) => {
+                        if let Ok(Some(t)) = sqlx::query("SELECT received_at FROM tickets WHERE id = ?")
+                            .bind(tid)
+                            .fetch_optional(&app.db)
+                            .await
+                        {
+                            invalidate_summary(app, t.get::<NaiveDateTime, _>("received_at")).await;
+                        }
                         notify(app, "inbox");
                         tool_text(format!("Tag '{tag}' added to ticket {tid}."), false)
                     }

@@ -4,12 +4,24 @@
 <div id="app-root"><div class="page">
   <div class="card pad">
     <div class="topnav">
-      <a class="back" href="/">← All mail</a>
+      <a class="brand" href="/" aria-label="Embayu Condominium">
+      <svg class="embayu-mark" viewBox="0 0 64 64" role="img" aria-hidden="true" focusable="false">
+        <rect x="5" y="24" width="14" height="26" rx="1.4" fill="#3b5a74"/>
+        <rect x="22" y="12" width="15" height="38" rx="1.4" fill="#3b5a74"/>
+        <rect x="40" y="19" width="14" height="31" rx="1.4" fill="#3b5a74"/>
+        <rect x="21.6" y="42.8" width="15.8" height="7.2" rx="3.6" fill="#3fbcd0"/>
+        <rect x="5" y="50" width="54" height="6" rx="1.8" fill="#1d2b3a"/>
+        <rect x="5" y="50" width="54" height="1.9" rx="0.95" fill="#8fbf73"/>
+      </svg>
+      <span class="embayu-wm" aria-label="EMBAYU CONDOMINIUM"><b>EMBAYU</b><i> CONDOMINIUM</i></span>
+    </a>
       <div class="navlinks">
+        <a href="/">All mail</a>
         <a href="/ringkasan">Daily summary</a>
         <a href="/laporan">Monthly report</a>
         <a href="/mcp-info">MCP</a>
         <a href="/account">My account</a>
+        {% if user_is_admin %}<a href="/members" class="active">Members</a>{% endif %}
         <a href="/logout">Log out</a>
       </div>
     </div>
@@ -24,19 +36,22 @@
       <div class="member-row">
         <div class="member-top">
           <form method="post" action="/members/{{ m.id }}/name" class="inline-form">
-            <input name="name" value="{{ m.name }}" maxlength="120" required aria-label="Name of {{ m.name }}">
+            <input type="text" name="name" value="{{ m.name }}" maxlength="120" required aria-label="Name of {{ m.name }}">
             <button type="submit" class="btn small">Save name</button>
           </form>
-          {% if m.is_admin %}<span class="tag">admin</span>{% endif %}
+          {% if m.is_admin %}<span class="tag">admin</span>{% else %}<span class="tag muted">member</span>{% endif %}
+          {% if m.id == user_id %}<span class="tag muted">you</span>{% endif %}
         </div>
         <div class="member-meta"><!--email_off-->{{ m.email }}<!--/email_off--> · joined {{ m.created_text }}</div>
         <div class="member-actions">
+          {% if m.id != user_id %}
           <form method="post" action="/members/{{ m.id }}/admin">
             <input type="hidden" name="make" value="{% if m.is_admin %}0{% else %}1{% endif %}">
             <button type="submit" class="btn small ghost">{% if m.is_admin %}Remove admin{% else %}Make admin{% endif %}</button>
           </form>
+          {% endif %}
           <form method="post" action="/members/{{ m.id }}/password" class="inline-form">
-            <input type="password" name="password" minlength="8" placeholder="New password" required autocomplete="new-password">
+            <input type="password" name="password" minlength="8" placeholder="New password (8+)" required autocomplete="new-password">
             <button type="submit" class="btn small ghost">Reset password</button>
           </form>
           {% if m.id != user_id %}
@@ -53,7 +68,7 @@
       <div class="kicker">Add a member</div>
       <form method="post" action="/members" class="member-form">
         <label for="m-name">Full name</label>
-        <input id="m-name" name="name" required maxlength="120" placeholder="e.g. Ahmad bin Ali">
+        <input id="m-name" type="text" name="name" required maxlength="120" placeholder="e.g. Ahmad bin Ali">
         <label for="m-email">Email (login)</label>
         <input id="m-email" type="email" name="email" required>
         <label for="m-pass">Password (minimum 8 characters)</label>

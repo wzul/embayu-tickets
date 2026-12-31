@@ -81,6 +81,7 @@
       const cur = document.getElementById('app-root');
       if(!fresh || !cur){ location.href = res.url || action; return; }
       cur.replaceWith(fresh);
+      if(doc.title) document.title = doc.title;
       try{ history.replaceState({}, '', res.url || action); }catch(err){}
       setupPending();
     }catch(err){ try{ f.submit(); }catch(e2){} }
