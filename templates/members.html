@@ -2,9 +2,9 @@
 {% block title %}Members — Embayu Tickets{% endblock %}
 {% block content %}
 <div class="content-inner">
-  <div class="page-head"><div><div class="kicker">Team</div><h1 class="page-title">JMB members</h1></div></div>
+  <div class="page-head"><div><div class="kicker">JMB committee · admin only</div><h1 class="page-title">JMB member accounts</h1></div></div>
 
-    <p class="note-plain" style="margin-top:0">Each member signs in with their own account and can read every ticket, comment on any ticket and see other members' comments.</p>
+    <p class="note-plain" style="margin-top:0">This system is private to the JMB. Only JMB committee members receive accounts, created here by the admin — there is no public sign-up. Each member signs in with their own account, can read every ticket, comment on any ticket and see other members' comments.</p>
     {% if error %}<div class="alert">{{ error }}</div>{% endif %}
     {% if ok %}<div class="notice">{{ ok }}</div>{% endif %}
 
@@ -43,9 +43,9 @@
     </div>
 
     <div class="rep-sec">
-      <div class="kicker">Add a member</div>
+      <div class="kicker">Add a JMB committee member</div>
       <form method="post" action="/members" class="member-form">
-        <label for="m-name">Full name</label>
+        <label for="m-name">Full name (JMB committee member)</label>
         <input id="m-name" type="text" name="name" required maxlength="120" placeholder="e.g. Ahmad bin Ali">
         <label for="m-email">Email (login)</label>
         <input id="m-email" type="email" name="email" required>

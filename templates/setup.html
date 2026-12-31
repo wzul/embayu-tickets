@@ -14,8 +14,9 @@
       </svg>
       <span class="embayu-wm" aria-label="EMBAYU CONDOMINIUM"><b>EMBAYU</b><i> CONDOMINIUM</i></span>
     </a>
-    <h1 class="serif">Create the first account</h1>
+    <h1 class="serif">Create the admin account</h1>
     {% if error %}<div class="alert">{{ error }}</div>{% endif %}
+    <p class="note-plain" style="margin-top:0">This first account is the JMB admin. Further accounts for JMB committee members can only be added by the admin — there is no public sign-up.</p>
     <form method="post" action="/setup">
       <label for="email">Email</label>
       <input id="email" type="email" name="email" autocomplete="username" required>

@@ -118,9 +118,12 @@ Browser (WebSocket live) / AI assistants (MCP) ◀──────┘
 
 ## Users & comments
 
+This portal is private to the JMB — there is **no public sign-up**. Accounts are only for JMB
+committee members:
+
 - The first account created at `/setup` is the admin.
-- Admins add members at `/members` (name, email, password). Every member sees all tickets and
-  can post comments; comments show the author's name, email and time.
+- The admin adds JMB committee accounts at `/members` (name, email, password). Every committee
+  member sees all tickets and can post comments; comments show the author's name, email and time.
 - Comments are stored in `ticket_notes`; MCP-posted comments appear as "AI assistant".
 
 ## MCP server (OAuth 2.1)
