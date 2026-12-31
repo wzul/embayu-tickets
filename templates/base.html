@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>{% block title %}Embayu Tickets{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+{% block body %}{% endblock %}
+<script>
+(function(){
+  let timer = null, again = false;
+  function schedule(){ if(timer){ again = true; return; } timer = setTimeout(refresh, 280); }
+  async function refresh(){
+    timer = null;
+    if(again){ again = false; schedule(); return; }
+    const ae = document.activeElement;
+    if(ae && (ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && ae.type !== 'search' && ae.type !== 'hidden' && ae.type !== 'checkbox'))){
+      setTimeout(schedule, 1200); return;
+    }
+    try{
+      const res = await fetch(location.href, {cache:'no-store', headers:{'X-Live':'1'}});
+      const ct = res.headers.get('content-type') || '';
+      if(!res.ok || ct.indexOf('text/html') === -1) return;
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const fresh = doc.getElementById('app-root');
+      const cur = document.getElementById('app-root');
+      if(fresh && cur){ cur.replaceWith(fresh); }
+    }catch(e){}
+  }
+  function connect(){
+    try{
+      const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+      ws.onmessage = function(ev){
+        let d; try{ d = JSON.parse(ev.data); }catch(e){ return; }
+        if(d.type === 'inbox' || d.type === 'summary'){ schedule(); }
+      };
+      ws.onclose = function(){ setTimeout(connect, 2500); };
+      ws.onerror = function(){ try{ ws.close(); }catch(e){} };
+    }catch(e){ setTimeout(connect, 5000); }
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

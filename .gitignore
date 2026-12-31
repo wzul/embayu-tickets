@@ -1,0 +1,9 @@
+/target
+.env
+.env.*
+cloudflared/config.yml
+cloudflared/*.json
+*.log
+.DS_Store
+
+!.env.example

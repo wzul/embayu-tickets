@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Members — Embayu Tickets{% endblock %}
+{% block body %}
+<div id="app-root"><div class="page">
+  <div class="card pad">
+    <div class="topnav">
+      <a class="back" href="/">← All mail</a>
+      <div class="navlinks">
+        <a href="/ringkasan">Daily summary</a>
+        <a href="/laporan">Monthly report</a>
+        <a href="/mcp-info">MCP</a>
+        <a href="/logout">Log out</a>
+      </div>
+    </div>
+    <h1 class="serif">JMB members</h1>
+    <p class="note-plain" style="margin-top:0">Each member signs in with their own account and can read every ticket, comment on any ticket and see other members' comments.</p>
+    {% if error %}<div class="alert">{{ error }}</div>{% endif %}
+    {% if ok %}<div class="notice">{{ ok }}</div>{% endif %}
+
+    <div class="rep-sec">
+      <div class="kicker">Current members</div>
+      {% for m in members %}
+      <div class="simple-row">
+        <div class="mid">
+          <div class="who">{{ m.name }}{% if m.is_admin %} <span class="tag">admin</span>{% endif %}</div>
+          <div class="meta"><!--email_off-->{{ m.email }}<!--/email_off--> · joined {{ m.created_text }}</div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="rep-sec">
+      <div class="kicker">Add a member</div>
+      <form method="post" action="/members" class="member-form">
+        <label for="m-name">Full name</label>
+        <input id="m-name" name="name" required maxlength="120" placeholder="e.g. Ahmad bin Ali">
+        <label for="m-email">Email (login)</label>
+        <input id="m-email" type="email" name="email" required>
+        <label for="m-pass">Password (minimum 8 characters)</label>
+        <input id="m-pass" type="password" name="password" minlength="8" required autocomplete="new-password">
+        <button type="submit" class="btn full">Create member account</button>
+      </form>
+    </div>
+  </div>
+</div></div>
+{% endblock %}

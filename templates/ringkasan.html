@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Daily summary — Embayu Tickets{% endblock %}
+{% block body %}
+<div id="app-root"><div class="page">
+  <div class="card pad">
+    <div class="topnav">
+      <a class="back" href="/">← All mail</a>
+      <div class="navlinks">
+        <a href="/laporan">Monthly report</a>
+        <a href="/mcp-info">MCP</a>
+        {% if user_is_admin %}<a href="/members">Members</a>{% endif %}
+        <a href="/logout">Log out</a>
+      </div>
+    </div>
+    <h1 class="serif">Daily summary</h1>
+    <div class="daynav">
+      <a class="btn small ghost" href="/ringkasan?d={{ prev_day }}">← Previous</a>
+      <form method="get" action="/ringkasan" class="dayform">
+        <input type="date" name="d" value="{{ day_str }}" onchange="this.form.submit()" aria-label="Choose date">
+      </form>
+      <a class="btn small ghost" href="/ringkasan?d={{ next_day }}">Next →</a>
+    </div>
+    <div class="stat-grid">
+      <div class="stat"><div class="v">{{ total }}</div><div class="l">emails received</div></div>
+      <div class="stat"><div class="v">{{ replied }}</div><div class="l">replied</div></div>
+      <div class="stat warn"><div class="v">{{ open }}</div><div class="l">unanswered</div></div>
+      <div class="stat"><div class="v" style="font-size:20px">{{ avg_text }}</div><div class="l">average reply</div></div>
+    </div>
+    <div class="summary-box">
+      <div class="kicker">AI summary ({{ day_label }})</div>
+      {% if summary %}
+        <div class="summary-text">{{ summary }}</div>
+        <form method="post" action="/ringkasan/generate" class="genform">
+          <input type="hidden" name="day" value="{{ day_str }}">
+          <button type="submit" class="btn small ghost">Regenerate</button>
+        </form>
+      {% else %}
+        <div class="note-empty">Not generated for this date yet.</div>
+        <form method="post" action="/ringkasan/generate" class="genform">
+          <input type="hidden" name="day" value="{{ day_str }}">
+          <button type="submit" class="btn small ok">Generate AI summary</button>
+        </form>
+      {% endif %}
+      {% if late > 0 %}<div class="late-note">{{ late }} ticket{% if late != 1 %}s{% endif %} overdue by more than {{ overdue_days }} business days.</div>{% endif %}
+    </div>
+    <div class="rep-sec">
+      <div class="kicker">Emails on this day</div>
+      {% for t in tickets %}
+      <a class="simple-row" href="/?sel={{ t.id }}">
+        <div class="avatar">{{ t.initial }}</div>
+        <div class="mid">
+          <div class="who">{{ t.sender_name }}</div>
+          <div class="subj">{{ t.subject }}</div>
+          <div class="meta">{{ t.when_text }}{% if t.tags|length > 0 %} · {% for g in t.tags %}<span class="tag">{{ g }}</span>{% endfor %}{% endif %}</div>
+        </div>
+        <div class="right">
+          <span class="pill {{ t.status_class }}">{{ t.status_label }}</span>
+          <div class="age {{ t.status_class }}">{{ t.age_text }}</div>
+        </div>
+      </a>
+      {% endfor %}
+      {% if tickets|length == 0 %}<div class="empty">No emails arrived on this date.</div>{% endif %}
+    </div>
+  </div>
+</div></div>
+{% endblock %}

@@ -1,0 +1,8 @@
+tunnel: <TUNNEL-UUID>
+credentials-file: /etc/cloudflared/<TUNNEL-UUID>.json
+no-autoupdate: true
+
+ingress:
+  - hostname: ticket.embayu.com.my
+    service: http://app:8080
+  - service: http_status:404

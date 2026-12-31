@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}MCP access — Embayu Tickets{% endblock %}
+{% block body %}
+<div id="app-root"><div class="page">
+  <div class="card pad">
+    <div class="topnav">
+      <a class="back" href="/">← All mail</a>
+      <div class="navlinks">
+        <a href="/ringkasan">Daily summary</a>
+        <a href="/laporan">Monthly report</a>
+        {% if user_is_admin %}<a href="/members">Members</a>{% endif %}
+        <a href="/logout">Log out</a>
+      </div>
+    </div>
+    <h1 class="serif">MCP access</h1>
+    <p class="note-plain" style="margin-top:0">Connect any AI assistant that supports MCP (remote HTTP server) to read and manage Embayu Tickets without opening the portal.</p>
+
+    <div class="summary-box">
+      <div class="kicker">Server URL</div>
+      <div class="copyrow"><code id="mcp-url">{{ mcp_url }}</code><button type="button" class="btn small" onclick="navigator.clipboard.writeText(document.getElementById('mcp-url').textContent);this.textContent='Copied'">Copy</button></div>
+      <div class="kicker" style="margin-top:12px">Authorization header</div>
+      <div class="copyrow"><code id="mcp-token">Bearer {{ mcp_token }}</code><button type="button" class="btn small" onclick="navigator.clipboard.writeText(document.getElementById('mcp-token').textContent);this.textContent='Copied'">Copy</button></div>
+      <div class="note-empty" style="margin-top:8px">Keep this token private. Anyone with it can read tickets and change statuses, notes and tags.</div>
+    </div>
+
+    <div class="rep-sec">
+      <div class="kicker">What the assistant can do</div>
+      <ul class="mcp-list">
+        <li><b>list_tickets</b> — list or search tickets by status (open, overdue, replied, closed), text, tag or date range</li>
+        <li><b>get_ticket</b> — full email thread, reply status, JMB notes and attachments for one ticket</li>
+        <li><b>daily_summary</b> — the day's numbers plus the AI digest (generates it if needed)</li>
+        <li><b>monthly_report</b> — volumes, reply rate, average reply time, by tag and by day</li>
+        <li><b>add_note</b> — add an internal JMB note to a ticket</li>
+        <li><b>set_ticket_status</b> — set a ticket to open, replied or closed</li>
+        <li><b>add_tag</b> — tag a ticket (Lift, Plumbing, Hall booking, Finance…)</li>
+      </ul>
+    </div>
+
+    <div class="rep-sec">
+      <div class="kicker">How to connect</div>
+      <p class="note-plain">In your AI client (Claude, ChatGPT desktop, Cursor, etc.) add a custom MCP connector with the Server URL above and the header <code>Authorization: Bearer &lt;token&gt;</code>. No install needed — it runs on the same server as the portal.</p>
+    </div>
+  </div>
+</div></div>
+{% endblock %}

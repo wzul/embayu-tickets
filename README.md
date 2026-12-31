@@ -1,0 +1,139 @@
+# Embayu Tickets
+
+Self-hosted email tracking and ticketing for a Joint Management Body (JMB) — built for
+**JMB Pangsapuri Embun Bayu** and released as open source.
+
+Residents email the management mailbox. Gmail forwards incoming mail to a dedicated tracker
+address, and the management office CCs that address on every reply. Embayu Tickets receives
+both, matches each reply to the original email, and shows at a glance which resident emails are
+still waiting, how long they have waited, and how fast replies go out.
+
+## Features
+
+- **Three-pane inbox** (filters, conversation list, reading pane) with full-text search, date
+  filters, tags and statuses: Waiting / Replied / Closed.
+- **Automatic reply tracking** — replies from the management mailbox (CC to tracker) are matched
+  by `In-Reply-To` / `References`, or by subject + recipient, and the ticket becomes `Replied`
+  with response time recorded.
+- **Overdue flag in business days** — skips weekends and Malaysian federal + Selangor public
+  holidays (2026–2027 incl. replacement days); configurable threshold.
+- **Attachments** — files in resident emails and replies are stored with the ticket and
+  downloadable from the reading pane (15 MB per file limit).
+- **JMB comments** — every member has their own login, can comment on any ticket and sees all
+  other members' comments. Admins add members from the Members page.
+- **Live updates over WebSocket** — new mail, replies, comments, tags and status changes push
+  to every open browser immediately; no refresh needed.
+- **Daily AI summary** — a plain-English digest generated from the day's real tickets through an
+  OpenAI-compatible endpoint (e.g. a local router serving DeepSeek/other models).
+- **Monthly report** — volumes, reply rate, average reply time, breakdown by tag and by day,
+  with CSV export.
+- **MCP server** — `/mcp` exposes the ticket system to any MCP-capable AI assistant so members
+  can ask questions and update tickets without opening the portal.
+- **STARTTLS inbound mail** — built-in SMTP server with opportunistic TLS (self-signed
+  certificate), accepting mail only for the configured tracker address.
+- **Single Rust binary** — axum + sqlx (MySQL) + minijinja templates; no JavaScript framework,
+  no build toolchain for the frontend.
+
+## Architecture
+
+```
+Resident ──▶ moembayu@gmail.com ──(Gmail forward)──▶ tracker@ticket.embayu.com.my
+                                                              │  SMTP :25 (STARTTLS)
+Management office replies from moembayu@gmail.com             ▼
+with CC to tracker@ ────────────────────────────────▶  Embayu Tickets (Rust)
+                                                      │  parse MIME, thread, store
+                                                      ▼
+                                                    MySQL
+                                                      │
+Browser (WebSocket live) / AI assistants (MCP) ◀──────┘
+```
+
+## Quick start
+
+1. **DNS** — point the tracker domain at your server:
+   - `A  <domain>            → <server-ip>` (or a Cloudflare Tunnel CNAME for the UI)
+   - `MX <domain>            → mx.<domain>` with `A mx.<domain> → <server-ip>` (DNS-only)
+   - `TXT <domain>           "v=spf1 -all"`
+
+2. **Database** — create a MySQL 8 database and a dedicated user:
+
+   ```sql
+   CREATE DATABASE embayu_ticket CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   CREATE USER 'embayu_ticket'@'%' IDENTIFIED BY 'change-me';
+   GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX ON embayu_ticket.* TO 'embayu_ticket'@'%';
+   ```
+
+   Tables are created automatically at startup.
+
+3. **Environment** — copy `.env.example` to `.env` and fill in (see below).
+
+4. **Run** — `docker compose up -d --build` (add `--profile tunnel` for the Cloudflare Tunnel
+   sidecar). The first visit to `/setup` creates the admin account.
+
+## Environment variables
+
+| Variable | Required | Description |
+|---|---|---|
+| `DATABASE_URL` | yes | `mysql://user:pass@host:3306/embayu_ticket` |
+| `SESSION_SECRET` | yes | HMAC secret for session cookies (long random hex) |
+| `OWN_ADDRESS` | yes | Tracker address, e.g. `tracker@ticket.example.com` |
+| `OFFICE_ADDRESS` | yes | Management mailbox, e.g. `moembayu@gmail.com` |
+| `OVERDUE_BUSINESS_DAYS` | no | Business days before a waiting ticket is overdue (default `2`) |
+| `ROUTER_URL` | no | OpenAI-compatible chat completions URL for the AI digest |
+| `ROUTER_KEY` | no | Bearer token for that endpoint |
+| `ROUTER_MODEL` | no | Model name (e.g. `deepseek-v4.1-flash`) |
+| `MCP_TOKEN` | no | Bearer token for `/mcp` (shown in the portal at `/mcp-info`) |
+| `BIND_ADDR` / `SMTP_BIND` | no | Listen addresses (default `0.0.0.0:8080` / `0.0.0.0:2525`) |
+| `COOKIE_SECURE` | no | `1` (default) sets the `Secure` cookie flag; `0` for plain HTTP dev |
+
+## Connecting the mailbox
+
+- **Gmail (moembayu@gmail.com)**
+  1. Settings → Forwarding and POP/IMAP → add `tracker@<domain>` as a forwarding address and
+     confirm it (the confirmation email arrives at the tracker address and the portal shows
+     the link at the top of the inbox).
+  2. Forward a copy of all incoming mail to it.
+- **Management office**: reply from the same Gmail account and **CC the tracker address**.
+  The portal matches the reply and marks the ticket `Replied`.
+
+## Users & comments
+
+- The first account created at `/setup` is the admin.
+- Admins add members at `/members` (name, email, password). Every member sees all tickets and
+  can post comments; comments show the author's name, email and time.
+- Comments are stored in `ticket_notes`; MCP-posted comments appear as "AI assistant".
+
+## MCP server
+
+The portal serves a stateless JSON-RPC 2.0 MCP endpoint at `/mcp`
+(`Authorization: Bearer <MCP_TOKEN>`). Open `/mcp-info` while logged in to copy the URL and
+token and see the available tools:
+
+`list_tickets`, `get_ticket`, `add_note`, `set_ticket_status`, `add_tag`, `daily_summary`,
+`monthly_report`.
+
+Add it in Claude, ChatGPT desktop, Cursor or any MCP client as a remote HTTP MCP server.
+
+## Public holidays
+
+Overdue counting skips weekends plus Malaysian federal and Selangor state holidays. The list
+lives in `HOLIDAYS_MY_SGR` in `src/main.rs` (2026–2027, including replacement days) — extend
+it each year from the official calendar.
+
+## Development
+
+```bash
+cargo run            # needs the environment variables above
+docker compose up -d --build
+```
+
+The binary serves HTTP (axum) and SMTP (tokio) in the same process. Source layout:
+
+- `src/main.rs` — HTTP handlers, SMTP server (STARTTLS), MIME parsing, WebSocket, MCP server
+- `templates/` — minijinja HTML pages (inbox, daily summary, monthly report, members, MCP)
+- `static/style.css` — plain CSS
+- `docker-compose.yml`, `Dockerfile`, `cloudflared/config.example.yml` — deployment
+
+## License
+
+MIT — see [LICENSE](LICENSE).
