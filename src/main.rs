@@ -45,6 +45,14 @@ struct App {
     router_model: String,
     events: tokio::sync::broadcast::Sender<String>,
     mcp_token: String,
+    login_guard: Arc<std::sync::Mutex<std::collections::HashMap<String, LoginGuard>>>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct LoginGuard {
+    fails: u32,
+    first: i64,
+    blocked_until: i64,
 }
 
 struct AuthUser {
@@ -1374,6 +1382,18 @@ async fn build_reader(
     Some((head, messages, notes))
 }
 
+fn client_ip(headers: &HeaderMap) -> String {
+    for h in ["cf-connecting-ip", "x-forwarded-for", "x-real-ip"] {
+        if let Some(v) = headers.get(h).and_then(|v| v.to_str().ok()) {
+            let first = v.split(',').next().unwrap_or("").trim();
+            if !first.is_empty() {
+                return first.to_string();
+            }
+        }
+    }
+    "unknown".to_string()
+}
+
 async fn login_get(State(app): State<App>) -> Response {
     let count: i64 = sqlx::query("SELECT COUNT(*) AS c FROM users")
         .fetch_one(&app.db)
@@ -1387,7 +1407,27 @@ async fn login_get(State(app): State<App>) -> Response {
     )
 }
 
-async fn login_post(State(app): State<App>, Form(form): Form<LoginForm>) -> Response {
+async fn login_post(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    let ip = client_ip(&headers);
+    let now = unix_now();
+    {
+        let mut map = app.login_guard.lock().unwrap();
+        if let Some(e) = map.get(&ip) {
+            if e.blocked_until > now {
+                let mins = ((e.blocked_until - now) / 60).max(1);
+                let body = render(
+                    &app,
+                    "login.html",
+                    context! { error => format!("Too many failed attempts. Try again in {mins} minute(s)."), no_users => false },
+                );
+                return (StatusCode::TOO_MANY_REQUESTS, body).into_response();
+            }
+        }
+    }
     let email = form.email.trim().to_lowercase();
     let row = sqlx::query("SELECT id, pass_hash FROM users WHERE email = ?")
         .bind(&email)
@@ -1401,12 +1441,36 @@ async fn login_post(State(app): State<App>, Form(form): Form<LoginForm>) -> Resp
     };
     if !ok {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        return render(
+        let (msg, locked) = {
+            let mut map = app.login_guard.lock().unwrap();
+            if map.len() > 5000 {
+                map.clear();
+            }
+            let e = map.entry(ip.clone()).or_insert(LoginGuard { fails: 0, first: now, blocked_until: 0 });
+            if now - e.first > 900 {
+                e.fails = 0;
+                e.first = now;
+                e.blocked_until = 0;
+            }
+            e.fails += 1;
+            if e.fails >= 3 {
+                e.blocked_until = now + 900;
+                ("Too many failed attempts. Try again in 15 minute(s).".to_string(), true)
+            } else {
+                (format!("Incorrect email or password. {} attempt(s) left before a 15-minute lock.", 3 - e.fails), false)
+            }
+        };
+        let body = render(
             &app,
             "login.html",
-            context! { error => "Incorrect email or password.", no_users => false },
+            context! { error => msg, no_users => false },
         );
+        if locked {
+            return (StatusCode::TOO_MANY_REQUESTS, body).into_response();
+        }
+        return body;
     }
+    app.login_guard.lock().unwrap().remove(&ip);
     let uid = row.unwrap().get::<i64, _>("id");
     let exp = unix_now() + 60 * 60 * 24 * 14;
     let tok = sign_token(&app.secret, uid, exp);
@@ -1836,6 +1900,124 @@ async fn remove_tag(
     Redirect::to(&format!("/?sel={id}")).into_response()
 }
 
+
+async fn member_name(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Form(form): Form<NameForm>,
+) -> Response {
+    if !user.is_admin {
+        return (StatusCode::FORBIDDEN, "Only the admin can manage members.").into_response();
+    }
+    let name = form.name.trim();
+    if name.is_empty() || name.chars().count() > 120 {
+        return Redirect::to("/members?err=invalid").into_response();
+    }
+    let _ = sqlx::query("UPDATE users SET name = ? WHERE id = ?")
+        .bind(name)
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    Redirect::to("/members?ok=1").into_response()
+}
+
+#[derive(Deserialize)]
+struct AdminToggle {
+    make: String,
+}
+
+async fn member_admin(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Form(form): Form<AdminToggle>,
+) -> Response {
+    if !user.is_admin {
+        return (StatusCode::FORBIDDEN, "Only the admin can manage members.").into_response();
+    }
+    let make_admin = form.make == "1";
+    if !make_admin {
+        if id == user.id {
+            return Redirect::to("/members?err=self").into_response();
+        }
+        let admins: i64 = sqlx::query("SELECT COUNT(*) AS c FROM users WHERE is_admin = 1")
+            .fetch_one(&app.db)
+            .await
+            .map(|r| r.get::<i64, _>("c"))
+            .unwrap_or(0);
+        if admins <= 1 {
+            return Redirect::to("/members?err=lastadmin").into_response();
+        }
+    }
+    let _ = sqlx::query("UPDATE users SET is_admin = ? WHERE id = ?")
+        .bind(if make_admin { 1i8 } else { 0i8 })
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    Redirect::to("/members?ok=1").into_response()
+}
+
+#[derive(Deserialize)]
+struct ResetPasswordForm {
+    password: String,
+}
+
+async fn member_password(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Form(form): Form<ResetPasswordForm>,
+) -> Response {
+    if !user.is_admin {
+        return (StatusCode::FORBIDDEN, "Only the admin can manage members.").into_response();
+    }
+    if form.password.chars().count() < 8 {
+        return Redirect::to("/members?err=invalid").into_response();
+    }
+    let hash = hash_password(&form.password);
+    let _ = sqlx::query("UPDATE users SET pass_hash = ? WHERE id = ?")
+        .bind(hash)
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    Redirect::to("/members?ok=1").into_response()
+}
+
+async fn member_delete(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Response {
+    if !user.is_admin {
+        return (StatusCode::FORBIDDEN, "Only the admin can manage members.").into_response();
+    }
+    if id == user.id {
+        return Redirect::to("/members?err=self").into_response();
+    }
+    let admins: i64 = sqlx::query("SELECT COUNT(*) AS c FROM users WHERE is_admin = 1")
+        .fetch_one(&app.db)
+        .await
+        .map(|r| r.get::<i64, _>("c"))
+        .unwrap_or(0);
+    let target_admin: Option<i8> = sqlx::query("SELECT is_admin FROM users WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.get::<i8, _>("is_admin"));
+    if target_admin.unwrap_or(0) != 0 && admins <= 1 {
+        return Redirect::to("/members?err=lastadmin").into_response();
+    }
+    let _ = sqlx::query("DELETE FROM users WHERE id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    notify(&app, "inbox");
+    Redirect::to("/members?ok=1").into_response()
+}
+
 // ---------------- daily summary ----------------
 
 #[derive(Deserialize)]
@@ -1987,13 +2169,85 @@ async fn ringkasan_get(
     let day = q.d.as_deref().and_then(parse_day).unwrap_or_else(today_myt);
     let (total, replied, open, closed, late, avg_text, tickets, _facts) = day_stats(&app, day).await;
     let day_str = day.format("%Y-%m-%d").to_string();
-    let summary: Option<String> = sqlx::query("SELECT summary FROM daily_summaries WHERE day = ?")
+    let mut summary: Option<String> = sqlx::query("SELECT summary FROM daily_summaries WHERE day = ?")
         .bind(&day_str)
         .fetch_optional(&app.db)
         .await
         .ok()
         .flatten()
         .map(|r| r.get::<String, _>("summary"));
+    let mut pending = false;
+    if summary.is_none() {
+        let gen_key = format!("sumgen:{day_str}");
+        let fail_key = format!("sumfail:{day_str}");
+        let now = unix_now();
+        let fail_recent = kv_get(&app, &fail_key)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|t| now - t < 60)
+            .unwrap_or(false);
+        if !fail_recent {
+            let gen_recent = kv_get(&app, &gen_key)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<i64>().ok())
+                .map(|t| now - t < 120)
+                .unwrap_or(false);
+            pending = true;
+            if !gen_recent {
+                let _ = sqlx::query(
+                    "INSERT INTO kv (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)",
+                )
+                .bind(&gen_key)
+                .bind(now.to_string())
+                .execute(&app.db)
+                .await;
+                let app2 = app.clone();
+                let gen_key2 = gen_key.clone();
+                let fail_key2 = fail_key.clone();
+                let day_str2 = day_str.clone();
+                tokio::spawn(async move {
+                    let (_t, _r, _o, _c, _l, _a, _list, facts) = day_stats(&app2, day).await;
+                    match llm_summary(&app2, &facts).await {
+                        Ok(text) => {
+                            let _ = sqlx::query(
+                                "INSERT INTO daily_summaries (day, summary, created_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE summary = VALUES(summary), created_at = VALUES(created_at)",
+                            )
+                            .bind(&day_str2)
+                            .bind(&text)
+                            .bind(now_utc())
+                            .execute(&app2.db)
+                            .await;
+                            let _ = sqlx::query("DELETE FROM kv WHERE k IN (?, ?)")
+                                .bind(&gen_key2)
+                                .bind(&fail_key2)
+                                .execute(&app2.db)
+                                .await;
+                            println!("AI summary generated (auto) for {day_str2}");
+                        }
+                        Err(e) => {
+                            eprintln!("AI summary failed (auto): {e:#}");
+                            let _ = sqlx::query(
+                                "INSERT INTO kv (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)",
+                            )
+                            .bind(&fail_key2)
+                            .bind(unix_now().to_string())
+                            .execute(&app2.db)
+                            .await;
+                            let _ = sqlx::query("DELETE FROM kv WHERE k = ?")
+                                .bind(&gen_key2)
+                                .execute(&app2.db)
+                                .await;
+                        }
+                    }
+                    notify(&app2, "summary");
+                });
+            }
+        }
+    }
     let prev = (day - chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
     let next = (day + chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
     render(
@@ -2013,6 +2267,7 @@ async fn ringkasan_get(
             avg_text => avg_text,
             tickets => tickets,
             summary => summary,
+            pending => pending,
             is_today => day == today_myt(),
             user_name => user.name,
             user_is_admin => user.is_admin,
@@ -2828,6 +3083,98 @@ async fn mcp_info(State(app): State<App>, user: AuthUser) -> Response {
     )
 }
 
+// ---------------- own account ----------------
+
+#[derive(Deserialize)]
+struct AccountQuery {
+    ok: Option<String>,
+    err: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NameForm {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct PasswordForm {
+    current: String,
+    new_password: String,
+}
+
+async fn account_get(
+    State(app): State<App>,
+    user: AuthUser,
+    Query(q): Query<AccountQuery>,
+) -> Response {
+    render(
+        &app,
+        "account.html",
+        context! {
+            user_name => user.name,
+            user_email => user.email,
+            user_is_admin => user.is_admin,
+            ok => match q.ok.as_deref() {
+                Some("name") => Some("Name updated.".to_string()),
+                Some("password") => Some("Password updated.".to_string()),
+                _ => None,
+            },
+            error => match q.err.as_deref() {
+                Some("password") => Some("Current password is incorrect.".to_string()),
+                Some("short") => Some("New password must be at least 8 characters.".to_string()),
+                _ => None,
+            },
+        },
+    )
+}
+
+async fn account_name(
+    State(app): State<App>,
+    user: AuthUser,
+    Form(form): Form<NameForm>,
+) -> Response {
+    let name = form.name.trim();
+    if !name.is_empty() && name.chars().count() <= 120 {
+        let _ = sqlx::query("UPDATE users SET name = ? WHERE id = ?")
+            .bind(name)
+            .bind(user.id)
+            .execute(&app.db)
+            .await;
+        notify(&app, "inbox");
+        return Redirect::to("/account?ok=name").into_response();
+    }
+    Redirect::to("/account?err=name").into_response()
+}
+
+async fn account_password(
+    State(app): State<App>,
+    user: AuthUser,
+    Form(form): Form<PasswordForm>,
+) -> Response {
+    let row = sqlx::query("SELECT pass_hash FROM users WHERE id = ?")
+        .bind(user.id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        return Redirect::to("/login").into_response();
+    };
+    if !verify_password(&form.current, &row.get::<String, _>("pass_hash")) {
+        return Redirect::to("/account?err=password").into_response();
+    }
+    if form.new_password.chars().count() < 8 {
+        return Redirect::to("/account?err=short").into_response();
+    }
+    let hash = hash_password(&form.new_password);
+    let _ = sqlx::query("UPDATE users SET pass_hash = ? WHERE id = ?")
+        .bind(hash)
+        .bind(user.id)
+        .execute(&app.db)
+        .await;
+    Redirect::to("/account?ok=password").into_response()
+}
+
 // ---------------- JMB members ----------------
 
 #[derive(Deserialize)]
@@ -2883,9 +3230,12 @@ async fn members_get(State(app): State<App>, user: AuthUser, Query(q): Query<Mem
             error => match q.err.as_deref() {
                 Some("duplicate") => Some("That email already has an account.".to_string()),
                 Some("invalid") => Some("Enter a name, a valid email and a password of at least 8 characters.".to_string()),
+                Some("self") => Some("You cannot remove or demote your own admin account.".to_string()),
+                Some("lastadmin") => Some("At least one admin account must remain.".to_string()),
                 _ => None,
             },
-            ok => if q.ok.is_some() { Some("Member account created.".to_string()) } else { None },
+            ok => if q.ok.is_some() { Some("Member account updated.".to_string()) } else { None },
+            user_id => user.id,
             user_name => user.name,
             user_is_admin => user.is_admin,
         },
@@ -3099,6 +3449,8 @@ fn build_templates() -> Environment<'static> {
         .unwrap();
     env.add_template("members.html", include_str!("../templates/members.html"))
         .unwrap();
+    env.add_template("account.html", include_str!("../templates/account.html"))
+        .unwrap();
     env
 }
 
@@ -3147,6 +3499,7 @@ async fn main() -> anyhow::Result<()> {
         router_model,
         events,
         mcp_token,
+        login_guard: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
 
     let smtp_app = app.clone();
@@ -3175,6 +3528,13 @@ async fn main() -> anyhow::Result<()> {
         .route("/mcp", post(mcp_endpoint))
         .route("/mcp-info", get(mcp_info))
         .route("/members", get(members_get).post(members_post))
+        .route("/members/{id}/name", post(member_name))
+        .route("/members/{id}/admin", post(member_admin))
+        .route("/members/{id}/password", post(member_password))
+        .route("/members/{id}/delete", post(member_delete))
+        .route("/account", get(account_get))
+        .route("/account/name", post(account_name))
+        .route("/account/password", post(account_password))
         .with_state(app);
 
     let listener = TcpListener::bind(&bind_addr).await?;

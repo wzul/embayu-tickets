@@ -11,8 +11,8 @@
 {% block body %}{% endblock %}
 <script>
 (function(){
-  let timer = null, again = false;
-  function schedule(){ if(timer){ again = true; return; } timer = setTimeout(refresh, 280); }
+  let timer = null, again = false, pendingTimer = null;
+  function schedule(){ if(timer){ again = true; return; } timer = setTimeout(refresh, 260); }
   async function refresh(){
     timer = null;
     if(again){ again = false; schedule(); return; }
@@ -20,16 +20,77 @@
     if(ae && (ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && ae.type !== 'search' && ae.type !== 'hidden' && ae.type !== 'checkbox'))){
       setTimeout(schedule, 1200); return;
     }
+    await load(location.href, false, true);
+  }
+  function shouldIntercept(a){
+    if(!a || a.target === '_blank' || a.hasAttribute('download')) return false;
+    const href = a.getAttribute('href');
+    if(!href || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('http')) return false;
+    if(href.startsWith('/att/') || href.startsWith('/logout') || href.startsWith('/static/')) return false;
+    return true;
+  }
+  async function load(url, push, keepScroll){
     try{
-      const res = await fetch(location.href, {cache:'no-store', headers:{'X-Live':'1'}});
+      const res = await fetch(url, {headers:{'X-Live':'1'}, cache:'no-store'});
       const ct = res.headers.get('content-type') || '';
-      if(!res.ok || ct.indexOf('text/html') === -1) return;
+      if(!res.ok || ct.indexOf('text/html') === -1){ location.href = url; return; }
       const html = await res.text();
       const doc = new DOMParser().parseFromString(html, 'text/html');
       const fresh = doc.getElementById('app-root');
       const cur = document.getElementById('app-root');
-      if(fresh && cur){ cur.replaceWith(fresh); }
-    }catch(e){}
+      if(!fresh || !cur){ location.href = url; return; }
+      const sy = window.scrollY;
+      cur.replaceWith(fresh);
+      if(doc.title) document.title = doc.title;
+      if(push){ try{ history.pushState({}, '', res.url || url); }catch(e){} }
+      window.scrollTo(0, keepScroll ? sy : 0);
+      setupPending();
+    }catch(e){ location.href = url; }
+  }
+  document.addEventListener('click', function(e){
+    if(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    const a = e.target.closest && e.target.closest('a');
+    if(!a || !shouldIntercept(a)) return;
+    e.preventDefault();
+    load(a.getAttribute('href'), true, false);
+  });
+  document.addEventListener('submit', async function(e){
+    const f = e.target;
+    if(!f || f.tagName !== 'FORM') return;
+    if(e.defaultPrevented) return;
+    const action = f.getAttribute('action') || location.pathname;
+    if(action.indexOf('/logout') === 0) return;
+    e.preventDefault();
+    if(f.getAttribute('data-confirm') && !confirm(f.getAttribute('data-confirm'))) return;
+    const method = (f.getAttribute('method') || 'get').toUpperCase();
+    try{
+      const fd = new FormData(f);
+      const body = new URLSearchParams();
+      fd.forEach(function(v, k){ body.append(k, v); });
+      let res;
+      if(method === 'GET'){
+        res = await fetch(action + '?' + body.toString(), {headers:{'X-Live':'1'}, cache:'no-store'});
+      } else {
+        res = await fetch(action, {method:'POST', body: body.toString(), headers:{'X-Live':'1','Content-Type':'application/x-www-form-urlencoded'}, cache:'no-store'});
+      }
+      const ct = res.headers.get('content-type') || '';
+      if(!res.ok || ct.indexOf('text/html') === -1){ location.href = action; return; }
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const fresh = doc.getElementById('app-root');
+      const cur = document.getElementById('app-root');
+      if(!fresh || !cur){ location.href = res.url || action; return; }
+      cur.replaceWith(fresh);
+      try{ history.replaceState({}, '', res.url || action); }catch(err){}
+      setupPending();
+    }catch(err){ try{ f.submit(); }catch(e2){} }
+  });
+  window.addEventListener('popstate', function(){ load(location.href, false, false); });
+  function setupPending(){
+    if(pendingTimer){ clearInterval(pendingTimer); pendingTimer = null; }
+    if(document.querySelector('[data-pending="1"]')){
+      pendingTimer = setInterval(function(){ load(location.href, false, true); }, 2500);
+    }
   }
   function connect(){
     try{
@@ -43,6 +104,7 @@
     }catch(e){ setTimeout(connect, 5000); }
   }
   connect();
+  setupPending();
 })();
 </script>
 </body>

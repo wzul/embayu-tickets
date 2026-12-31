@@ -9,6 +9,7 @@
         <a href="/ringkasan">Daily summary</a>
         <a href="/laporan">Monthly report</a>
         <a href="/mcp-info">MCP</a>
+        <a href="/account">My account</a>
         <a href="/logout">Log out</a>
       </div>
     </div>
@@ -20,10 +21,29 @@
     <div class="rep-sec">
       <div class="kicker">Current members</div>
       {% for m in members %}
-      <div class="simple-row">
-        <div class="mid">
-          <div class="who">{{ m.name }}{% if m.is_admin %} <span class="tag">admin</span>{% endif %}</div>
-          <div class="meta"><!--email_off-->{{ m.email }}<!--/email_off--> · joined {{ m.created_text }}</div>
+      <div class="member-row">
+        <div class="member-top">
+          <form method="post" action="/members/{{ m.id }}/name" class="inline-form">
+            <input name="name" value="{{ m.name }}" maxlength="120" required aria-label="Name of {{ m.name }}">
+            <button type="submit" class="btn small">Save name</button>
+          </form>
+          {% if m.is_admin %}<span class="tag">admin</span>{% endif %}
+        </div>
+        <div class="member-meta"><!--email_off-->{{ m.email }}<!--/email_off--> · joined {{ m.created_text }}</div>
+        <div class="member-actions">
+          <form method="post" action="/members/{{ m.id }}/admin">
+            <input type="hidden" name="make" value="{% if m.is_admin %}0{% else %}1{% endif %}">
+            <button type="submit" class="btn small ghost">{% if m.is_admin %}Remove admin{% else %}Make admin{% endif %}</button>
+          </form>
+          <form method="post" action="/members/{{ m.id }}/password" class="inline-form">
+            <input type="password" name="password" minlength="8" placeholder="New password" required autocomplete="new-password">
+            <button type="submit" class="btn small ghost">Reset password</button>
+          </form>
+          {% if m.id != user_id %}
+          <form method="post" action="/members/{{ m.id }}/delete" data-confirm="Remove {{ m.name }}? Their comments stay in the tickets.">
+            <button type="submit" class="btn small danger">Remove member</button>
+          </form>
+          {% endif %}
         </div>
       </div>
       {% endfor %}

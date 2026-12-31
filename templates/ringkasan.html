@@ -9,6 +9,7 @@
         <a href="/laporan">Monthly report</a>
         <a href="/mcp-info">MCP</a>
         {% if user_is_admin %}<a href="/members">Members</a>{% endif %}
+        <a href="/account">My account</a>
         <a href="/logout">Log out</a>
       </div>
     </div>
@@ -34,8 +35,10 @@
           <input type="hidden" name="day" value="{{ day_str }}">
           <button type="submit" class="btn small ghost">Regenerate</button>
         </form>
+      {% elif pending %}
+        <div data-pending="1" class="summary-pending"><span class="spin" aria-hidden="true"></span> Generating the summary in the background — this page updates automatically when it is ready.</div>
       {% else %}
-        <div class="note-empty">Not generated for this date yet.</div>
+        <div class="note-empty">The last attempt failed. Try again.</div>
         <form method="post" action="/ringkasan/generate" class="genform">
           <input type="hidden" name="day" value="{{ day_str }}">
           <button type="submit" class="btn small ok">Generate AI summary</button>

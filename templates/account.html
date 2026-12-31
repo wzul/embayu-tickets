@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}My account — Embayu Tickets{% endblock %}
+{% block body %}
+<div id="app-root"><div class="page">
+  <div class="card pad">
+    <div class="topnav">
+      <a class="back" href="/">← All mail</a>
+      <div class="navlinks">
+        <a href="/ringkasan">Daily summary</a>
+        <a href="/laporan">Monthly report</a>
+        {% if user_is_admin %}<a href="/members">Members</a>{% endif %}
+        <a href="/logout">Log out</a>
+      </div>
+    </div>
+    <h1 class="serif">My account</h1>
+    <p class="note-plain" style="margin-top:0">Signed in as <!--email_off-->{{ user_email }}<!--/email_off-->{% if user_is_admin %} · <span class="tag">admin</span>{% endif %}</p>
+    {% if error %}<div class="alert">{{ error }}</div>{% endif %}
+    {% if ok %}<div class="notice">{{ ok }}</div>{% endif %}
+
+    <div class="rep-sec">
+      <div class="kicker">Display name</div>
+      <p class="note-plain" style="margin-top:2px">This name appears next to your comments on tickets.</p>
+      <form method="post" action="/account/name" class="member-form">
+        <label for="acc-name">Full name</label>
+        <input id="acc-name" name="name" value="{{ user_name }}" maxlength="120" required>
+        <button type="submit" class="btn full">Save name</button>
+      </form>
+    </div>
+
+    <div class="rep-sec">
+      <div class="kicker">Change password</div>
+      <form method="post" action="/account/password" class="member-form">
+        <label for="acc-cur">Current password</label>
+        <input id="acc-cur" type="password" name="current" required autocomplete="current-password">
+        <label for="acc-new">New password (minimum 8 characters)</label>
+        <input id="acc-new" type="password" name="new_password" minlength="8" required autocomplete="new-password">
+        <button type="submit" class="btn full">Change password</button>
+      </form>
+    </div>
+  </div>
+</div></div>
+{% endblock %}
