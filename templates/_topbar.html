@@ -20,7 +20,7 @@
     {% if tag_sel %}<input type="hidden" name="tag" value="{{ tag_sel }}">{% endif %}
     {% if sel %}<input type="hidden" name="sel" value="{{ sel }}">{% endif %}
     <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input id="search-input" type="search" name="q" value="{{ q }}" placeholder="Search sender, subject or email…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-bwignore="true" data-1p-ignore="true" data-lpignore="true" aria-label="Search emails">
+    <input id="search-input" type="search" name="q" value="{{ q }}" placeholder="Search emails…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-bwignore="true" data-1p-ignore="true" data-lpignore="true" aria-label="Search emails">
   </form>
   <a class="avatar-btn" href="/account" title="{{ user_name }} — account settings" aria-label="Account settings">{{ user_name[:1]|upper }}</a>
 </header>

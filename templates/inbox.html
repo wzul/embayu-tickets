@@ -70,11 +70,6 @@
             <span class="tag">{{ g }} <button type="submit" title="Remove tag" aria-label="Remove tag {{ g }}">×</button></span>
           </form>
           {% endfor %}
-          <form method="post" action="/t/{{ ticket.id }}/tag" class="tagadd">
-            <input type="text" name="name" list="semua-tag" placeholder="+ tag" maxlength="40" required>
-            <datalist id="semua-tag">{% for tg in all_tags %}<option value="{{ tg[0] }}">{% endfor %}</datalist>
-            <button type="submit" class="btn small ghost">Add</button>
-          </form>
         </div>
         <div class="actions">
           {% if ticket.is_open %}
@@ -82,18 +77,10 @@
             <input type="hidden" name="status" value="replied">
             <button type="submit" class="btn small ok">Mark as replied</button>
           </form>
-          <form method="post" action="/t/{{ ticket.id }}/status">
-            <input type="hidden" name="status" value="closed">
-            <button type="submit" class="btn small">Close</button>
-          </form>
           {% elif ticket.is_replied %}
           <form method="post" action="/t/{{ ticket.id }}/status">
-            <input type="hidden" name="status" value="closed">
-            <button type="submit" class="btn small">Close</button>
-          </form>
-          <form method="post" action="/t/{{ ticket.id }}/status">
             <input type="hidden" name="status" value="open">
-            <button type="submit" class="btn small ghost">Reopen</button>
+            <button type="submit" class="btn small ghost">Mark unanswered</button>
           </form>
           {% else %}
           <form method="post" action="/t/{{ ticket.id }}/status">
@@ -101,18 +88,31 @@
             <button type="submit" class="btn small ghost">Reopen</button>
           </form>
           {% endif %}
-          {% if merge_targets|length > 0 %}
-          <details class="merge-box">
-            <summary class="btn small ghost">Merge duplicate…</summary>
-            <form method="post" action="/t/{{ ticket.id }}/merge" class="merge-form" data-confirm="Merge this ticket into the selected ticket? Its emails, comments, attachments and tags move to the target.">
-              <select name="into" required aria-label="Merge into ticket">
-                <option value="">Choose the ticket to keep…</option>
-                {% for mt in merge_targets %}<option value="{{ mt.id }}">#{{ mt.id }} · {{ mt.sender_name }} — {{ mt.subject }}</option>{% endfor %}
-              </select>
-              <button type="submit" class="btn small danger">Merge</button>
-            </form>
+          <details class="more-menu">
+            <summary class="btn small ghost" aria-label="More actions">⋯</summary>
+            <div class="more-panel">
+              {% if ticket.is_open or ticket.is_replied %}
+              <form method="post" action="/t/{{ ticket.id }}/status">
+                <input type="hidden" name="status" value="closed">
+                <button type="submit" class="btn small ghost full">Close ticket</button>
+              </form>
+              {% endif %}
+              <form method="post" action="/t/{{ ticket.id }}/tag" class="tagadd">
+                <input type="text" name="name" list="semua-tag" placeholder="Add a tag…" maxlength="40" required>
+                <datalist id="semua-tag">{% for tg in all_tags %}<option value="{{ tg[0] }}">{% endfor %}</datalist>
+                <button type="submit" class="btn small ghost">Add</button>
+              </form>
+              {% if merge_targets|length > 0 %}
+              <form method="post" action="/t/{{ ticket.id }}/merge" class="merge-form" data-confirm="Merge this ticket into the selected ticket? Its emails, comments, attachments and tags move to the target.">
+                <select name="into" required aria-label="Merge into ticket">
+                  <option value="">Merge into another ticket…</option>
+                  {% for mt in merge_targets %}<option value="{{ mt.id }}">#{{ mt.id }} · {{ mt.sender_name }} — {{ mt.subject }}</option>{% endfor %}
+                </select>
+                <button type="submit" class="btn small danger">Merge</button>
+              </form>
+              {% endif %}
+            </div>
           </details>
-          {% endif %}
         </div>
       </div>
       <div class="reader-body">

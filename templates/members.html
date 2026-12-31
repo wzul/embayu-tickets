@@ -8,51 +8,61 @@
     {% if error %}<div class="alert">{{ error }}</div>{% endif %}
     {% if ok %}<div class="notice">{{ ok }}</div>{% endif %}
 
-    <div class="rep-sec">
-      <div class="kicker">Current members</div>
+    <div class="member-list">
       {% for m in members %}
-      <div class="member-row">
-        <div class="member-top">
+      <details class="member-item">
+        <summary>
+          <span class="avatar">{{ m.name[:1]|upper }}</span>
+          <span class="mi-main">
+            <span class="mi-name">{{ m.name }}{% if m.id == user_id %} <em class="you">you</em>{% endif %}</span>
+            <span class="mi-sub"><!--email_off-->{{ m.email }}<!--/email_off--> · {% if m.is_admin %}Admin{% else %}Member{% endif %}</span>
+          </span>
+          <span class="mi-edit">Edit</span>
+        </summary>
+        <div class="mi-panel">
           <form method="post" action="/members/{{ m.id }}/name" class="inline-form">
-            <input type="text" name="name" value="{{ m.name }}" maxlength="120" required aria-label="Name of {{ m.name }}">
-            <button type="submit" class="btn small">Save name</button>
+            <label>Display name</label>
+            <div class="row-inline">
+              <input type="text" name="name" value="{{ m.name }}" maxlength="120" required aria-label="Name of {{ m.name }}">
+              <button type="submit" class="btn small">Save</button>
+            </div>
           </form>
-          {% if m.is_admin %}<span class="tag">admin</span>{% else %}<span class="tag muted">member</span>{% endif %}
-          {% if m.id == user_id %}<span class="tag muted">you</span>{% endif %}
-        </div>
-        <div class="member-meta"><!--email_off-->{{ m.email }}<!--/email_off--> · joined {{ m.created_text }}</div>
-        <div class="member-actions">
-          {% if m.id != user_id %}
-          <form method="post" action="/members/{{ m.id }}/admin">
-            <input type="hidden" name="make" value="{% if m.is_admin %}0{% else %}1{% endif %}">
-            <button type="submit" class="btn small ghost">{% if m.is_admin %}Remove admin{% else %}Make admin{% endif %}</button>
-          </form>
-          {% endif %}
           <form method="post" action="/members/{{ m.id }}/password" class="inline-form">
-            <input type="password" name="password" minlength="8" placeholder="New password (8+)" required autocomplete="new-password">
-            <button type="submit" class="btn small ghost">Reset password</button>
+            <label>Reset password (8+ characters)</label>
+            <div class="row-inline">
+              <input type="password" name="password" minlength="8" placeholder="New password" required autocomplete="new-password">
+              <button type="submit" class="btn small">Reset</button>
+            </div>
           </form>
-          {% if m.id != user_id %}
-          <form method="post" action="/members/{{ m.id }}/delete" data-confirm="Remove {{ m.name }}? Their comments stay in the tickets.">
-            <button type="submit" class="btn small danger">Remove member</button>
-          </form>
-          {% endif %}
+          <div class="mi-actions">
+            {% if m.id != user_id %}
+            <form method="post" action="/members/{{ m.id }}/admin">
+              <input type="hidden" name="make" value="{% if m.is_admin %}0{% else %}1{% endif %}">
+              <button type="submit" class="btn small ghost">{% if m.is_admin %}Remove admin{% else %}Make admin{% endif %}</button>
+            </form>
+            <form method="post" action="/members/{{ m.id }}/delete" data-confirm="Remove {{ m.name }}? Their comments stay in the tickets.">
+              <button type="submit" class="btn small danger">Remove member</button>
+            </form>
+            {% endif %}
+          </div>
         </div>
-      </div>
+      </details>
       {% endfor %}
     </div>
 
-    <div class="rep-sec">
-      <div class="kicker">Add a JMB committee member</div>
-      <form method="post" action="/members" class="member-form">
-        <label for="m-name">Full name (JMB committee member)</label>
-        <input id="m-name" type="text" name="name" required maxlength="120" placeholder="e.g. Ahmad bin Ali">
-        <label for="m-email">Email (login)</label>
-        <input id="m-email" type="email" name="email" required>
-        <label for="m-pass">Password (minimum 8 characters)</label>
-        <input id="m-pass" type="password" name="password" minlength="8" required autocomplete="new-password">
-        <button type="submit" class="btn full">Create member account</button>
-      </form>
-    </div>
+    <details class="member-item add-item">
+      <summary><span class="mi-plus">＋</span><span class="mi-main"><span class="mi-name">Add JMB committee member</span></span></summary>
+      <div class="mi-panel">
+        <form method="post" action="/members" class="member-form">
+          <label for="m-name">Full name</label>
+          <input id="m-name" type="text" name="name" required maxlength="120" placeholder="e.g. Ahmad bin Ali">
+          <label for="m-email">Email (login)</label>
+          <input id="m-email" type="email" name="email" required>
+          <label for="m-pass">Password (minimum 8 characters)</label>
+          <input id="m-pass" type="password" name="password" minlength="8" required autocomplete="new-password">
+          <button type="submit" class="btn full">Create account</button>
+        </form>
+      </div>
+    </details>
 </div>
 {% endblock %}
