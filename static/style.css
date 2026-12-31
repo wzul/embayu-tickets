@@ -542,3 +542,42 @@ body{background:var(--bg);color:var(--ink)}
   .reader-body{padding:12px 12px 22px}
   .mitem-panel{padding-left:12px;padding-right:12px}
 }
+
+/* merge picker (search, not full list) */
+.more-panel{max-width:min(320px,calc(100vw - 24px))}
+.merge-form .merge-q{width:100%;height:36px;font-size:13px}
+.merge-results{display:flex;flex-direction:column;gap:4px;max-height:190px;overflow:auto}
+.merge-results:empty{display:none}
+.merge-opt{text-align:left;border:1px solid var(--line);background:#fff;border-radius:9px;padding:8px 10px;
+  font-size:12.5px;line-height:1.35;color:var(--ink);cursor:pointer;display:block;width:100%}
+.merge-opt:hover,.merge-opt:focus{border-color:var(--teal);background:#f1f8fa;outline:none}
+.merge-opt b{font-weight:700}
+.merge-opt small{color:var(--muted);font-size:11px}
+.merge-opt.sel{border-color:var(--teal);background:#e8f4f7}
+.merge-chosen{display:none;font-size:12px;font-weight:600;color:var(--green)}
+.merge-chosen.on{display:block}
+.merge-results-note{font-size:11.5px;color:var(--muted);padding:2px 2px 0}
+@media (max-width:700px){
+  .more-panel{position:fixed;left:10px;right:10px;bottom:10px;top:auto;width:auto;max-width:none;border-radius:18px;
+    box-shadow:0 -10px 44px rgba(22,33,43,.28);max-height:78vh;overflow-y:auto;padding:14px;z-index:80}
+  .more-panel::before{content:"";display:block;width:36px;height:4px;border-radius:999px;background:#d7dee5;margin:0 auto 10px}
+  .more-panel .btn{min-height:40px}
+}
+
+/* vision-review fixes */
+:root{--muted:#5c6a78}
+.drawer-scroll{padding-bottom:36px}
+.drawer .side-dates .btn-tiny{margin-top:2px}
+.content-inner{max-width:720px}
+.rep-sec{margin-bottom:26px}
+.member-form{max-width:560px}
+.mi-edit{display:inline-flex;align-items:center;gap:4px;padding:6px 2px}
+.mi-edit .chev{font-size:10px;color:var(--muted);display:inline-block;transition:transform .15s ease}
+.member-item[open] .mi-edit .chev{transform:rotate(180deg)}
+.member-item[open] .mi-edit{color:var(--muted)}
+.more-menu summary{padding:8px 12px;border-radius:999px;font-size:15px}
+@media (max-width:700px){
+  .content-inner{max-width:100%}
+  .member-form{max-width:100%}
+  .mi-edit{padding:10px 4px}
+}

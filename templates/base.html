@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>{% block title %}Embayu Tickets{% endblock %}</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v=9">
 </head>
 <body>
 {% block body %}{% endblock %}
@@ -147,9 +147,70 @@
       applyDrawer(); return;
     }
     if(e.target.closest && e.target.closest('#drawer-scrim')){ mobileOpen = false; applyDrawer(); return; }
+    if(!e.target.closest || !e.target.closest('.more-menu')){
+      document.querySelectorAll('.more-menu[open]').forEach(function(d){ d.removeAttribute('open'); });
+    }
     if(isMobile() && e.target.closest && e.target.closest('.drawer a')){ mobileOpen = false; applyDrawer(); }
   });
   window.addEventListener('resize', applyDrawer);
+  // ---- merge target search ----
+  let mergeTimer = null;
+  async function mergeSearch(input){
+    const form = input.closest('form');
+    const exclude = (form.getAttribute('action') || '').split('/')[2] || '';
+    const box = form.querySelector('.merge-results');
+    const qv = input.value.trim();
+    try{
+      const res = await fetch('/merge-targets?q=' + encodeURIComponent(qv) + '&exclude=' + encodeURIComponent(exclude), {headers:{'X-Live':'1'}});
+      if(!res.ok) return;
+      const data = await res.json();
+      const list = data.results || [];
+      box.innerHTML = '';
+      if(!list.length){
+        const d = document.createElement('div');
+        d.className = 'merge-results-note';
+        d.textContent = qv ? 'No tickets match.' : 'No other tickets.';
+        box.appendChild(d);
+        return;
+      }
+      list.forEach(function(t){
+        const btn = document.createElement('button');
+        btn.type = 'button'; btn.className = 'merge-opt';
+        btn.innerHTML = '<b>#' + t.id + '</b> · ' + t.sender + ' — ' + t.subject + ' <small>(' + t.date + ')</small>';
+        btn.addEventListener('click', function(){
+          form.querySelector('input[name=into]').value = t.id;
+          box.querySelectorAll('.merge-opt').forEach(function(x){ x.classList.remove('sel'); });
+          btn.classList.add('sel');
+          const chosen = form.querySelector('.merge-chosen');
+          chosen.textContent = 'Merging into #' + t.id + ' — ' + t.sender + ': ' + t.subject;
+          chosen.classList.add('on');
+          const go = form.querySelector('.merge-go'); if(go) go.disabled = false;
+        });
+        box.appendChild(btn);
+      });
+    }catch(e){}
+  }
+  document.addEventListener('input', function(e){
+    if(!e.target || !e.target.classList || !e.target.classList.contains('merge-q')) return;
+    clearTimeout(mergeTimer);
+    const el = e.target;
+    mergeTimer = setTimeout(function(){ mergeSearch(el); }, 200);
+  });
+  document.addEventListener('focusin', function(e){
+    if(e.target && e.target.classList && e.target.classList.contains('merge-q') && !e.target.value){
+      mergeSearch(e.target);
+    }
+  });
+  document.addEventListener('submit', function(e){
+    const f = e.target;
+    if(f && f.classList && f.classList.contains('merge-form')){
+      const sel = f.querySelector('input[name=into]');
+      if(sel && !sel.value){
+        e.preventDefault(); e.stopImmediatePropagation();
+        const q = f.querySelector('.merge-q'); if(q) q.focus();
+      }
+    }
+  }, true);
   function setupPending(){
     if(pendingTimer){ clearInterval(pendingTimer); pendingTimer = null; }
     if(document.querySelector('[data-pending="1"]')){

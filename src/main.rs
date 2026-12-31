@@ -1695,7 +1695,14 @@ async fn page_ctx(app: &App, user: &AuthUser, active: &str, extra: minijinja::Va
 
 fn render(app: &App, name: &str, ctx: minijinja::value::Value) -> Response {
     match app.tpl.get_template(name).and_then(|t| t.render(ctx)) {
-        Ok(html) => Html(html).into_response(),
+        Ok(html) => {
+            let mut resp = Html(html).into_response();
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, no-transform"),
+            );
+            resp
+        }
         Err(e) => {
             eprintln!("template {name}: {e:#}");
             (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
@@ -2244,24 +2251,6 @@ async fn dashboard(
         .filter(|l| !l.is_empty())
         .map(|s| s.to_string())
         .collect();
-    let mut merge_targets: Vec<serde_json::Value> = Vec::new();
-    if let Some(cur) = sel {
-        if let Ok(rows) = sqlx::query(
-            "SELECT id, sender_name, subject FROM tickets WHERE id != ? ORDER BY received_at DESC LIMIT 80",
-        )
-        .bind(cur)
-        .fetch_all(&app.db)
-        .await
-        {
-            for r in rows {
-                merge_targets.push(serde_json::json!({
-                    "id": r.get::<i64, _>("id"),
-                    "sender_name": r.get::<String, _>("sender_name"),
-                    "subject": r.get::<String, _>("subject"),
-                }));
-            }
-        }
-    }
     let title = match f {
         "wait" => "Unanswered",
         "late" => "Overdue",
@@ -2290,7 +2279,6 @@ async fn dashboard(
             to => q.to.clone().unwrap_or_default(),
             tag_sel => tag_sel.clone().unwrap_or_default(),
             sel => sel,
-            merge_targets => merge_targets,
             ticket => reader_ticket,
             messages => messages,
             notes => notes,
@@ -2364,6 +2352,53 @@ async fn add_note(
 #[derive(Deserialize)]
 struct MergeForm {
     into: i64,
+}
+
+#[derive(Deserialize)]
+struct MergeTargetQuery {
+    q: Option<String>,
+    exclude: Option<i64>,
+}
+
+async fn merge_targets(
+    State(app): State<App>,
+    _user: AuthUser,
+    Query(q): Query<MergeTargetQuery>,
+) -> Response {
+    let query = q.q.unwrap_or_default().trim().to_string();
+    let exclude = q.exclude.unwrap_or(0);
+    let rows = if query.is_empty() {
+        sqlx::query("SELECT id, sender_name, subject, received_at FROM tickets WHERE id <> ? ORDER BY received_at DESC LIMIT 8")
+            .bind(exclude)
+            .fetch_all(&app.db)
+            .await
+            .unwrap_or_default()
+    } else {
+        let like = format!("%{}%", query.replace('%', ""));
+        let num = query.trim_start_matches('#').trim().parse::<i64>().ok();
+        sqlx::query("SELECT id, sender_name, subject, received_at FROM tickets WHERE id <> ? AND (sender_name LIKE ? OR sender_email LIKE ? OR subject LIKE ? OR id = ?) ORDER BY received_at DESC LIMIT 8")
+            .bind(exclude)
+            .bind(&like)
+            .bind(&like)
+            .bind(&like)
+            .bind(num.unwrap_or(-1))
+            .fetch_all(&app.db)
+            .await
+            .unwrap_or_default()
+    };
+    let out: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let ts: NaiveDateTime = r.get("received_at");
+            serde_json::json!({
+                "id": r.get::<i64, _>("id"),
+                "sender": r.get::<String, _>("sender_name"),
+                "subject": r.get::<String, _>("subject"),
+                "date": myt(ts).format("%d %b %Y").to_string()
+            })
+        })
+        .collect();
+    json_response(StatusCode::OK, serde_json::json!({"results": out}))
 }
 
 async fn merge_ticket(
@@ -3161,7 +3196,10 @@ async fn laporan_csv(State(app): State<App>, _user: AuthUser, Query(q): Query<Mo
 
 async fn static_css() -> Response {
     (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
         STYLE_CSS,
     )
         .into_response()
@@ -4890,6 +4928,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/t/{id}/note", post(add_note))
         .route("/t/{id}/status", post(set_status))
         .route("/t/{id}/merge", post(merge_ticket))
+        .route("/merge-targets", get(merge_targets))
         .route("/t/{id}/tag", post(add_tag))
         .route("/t/{id}/tag/delete", post(remove_tag))
         .route("/ringkasan", get(ringkasan_get))

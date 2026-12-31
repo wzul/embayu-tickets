@@ -17,7 +17,7 @@
             <span class="mi-name">{{ m.name }}{% if m.id == user_id %} <em class="you">you</em>{% endif %}</span>
             <span class="mi-sub"><!--email_off-->{{ m.email }}<!--/email_off--> · {% if m.is_admin %}Admin{% else %}Member{% endif %}</span>
           </span>
-          <span class="mi-edit">Edit</span>
+          <span class="mi-edit">Edit <span class="chev">▾</span></span>
         </summary>
         <div class="mi-panel">
           <form method="post" action="/members/{{ m.id }}/name" class="inline-form">

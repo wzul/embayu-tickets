@@ -89,7 +89,7 @@
           </form>
           {% endif %}
           <details class="more-menu">
-            <summary class="btn small ghost" aria-label="More actions">⋯</summary>
+            <summary class="btn small ghost" aria-label="More actions" title="More actions: close, tag, merge">⋯</summary>
             <div class="more-panel">
               {% if ticket.is_open or ticket.is_replied %}
               <form method="post" action="/t/{{ ticket.id }}/status">
@@ -102,15 +102,13 @@
                 <datalist id="semua-tag">{% for tg in all_tags %}<option value="{{ tg[0] }}">{% endfor %}</datalist>
                 <button type="submit" class="btn small ghost">Add</button>
               </form>
-              {% if merge_targets|length > 0 %}
               <form method="post" action="/t/{{ ticket.id }}/merge" class="merge-form" data-confirm="Merge this ticket into the selected ticket? Its emails, comments, attachments and tags move to the target.">
-                <select name="into" required aria-label="Merge into ticket">
-                  <option value="">Merge into another ticket…</option>
-                  {% for mt in merge_targets %}<option value="{{ mt.id }}">#{{ mt.id }} · {{ mt.sender_name }} — {{ mt.subject }}</option>{% endfor %}
-                </select>
-                <button type="submit" class="btn small danger">Merge</button>
+                <input type="hidden" name="into" value="">
+                <input type="text" class="merge-q" placeholder="Merge into… search name, subject or #id" autocomplete="off" aria-label="Search ticket to merge into">
+                <div class="merge-results" role="listbox" aria-label="Matching tickets"></div>
+                <div class="merge-chosen"></div>
+                <button type="submit" class="btn small danger merge-go" disabled>Merge</button>
               </form>
-              {% endif %}
             </div>
           </details>
         </div>
@@ -123,7 +121,7 @@
             <span>{{ m.when_text }}</span>
           </div>
           <div class="mail-from">From: <!--email_off-->{{ m.from_text }}<!--/email_off--></div>
-          <pre class="mail-body">{{ m.body }}</pre>
+          <pre class="mail-body"><!--email_off-->{{ m.body }}<!--/email_off--></pre>
           {% if m.attachments|length > 0 %}
           <div class="att-list">
             {% for a in m.attachments %}
@@ -142,7 +140,7 @@
           {% for n in notes %}
           <div class="note">
             <div class="note-h"><strong class="note-name">{{ n.name }}</strong>{% if n.author != "mcp@embayu" %} · <span class="note-addr"><!--email_off-->{{ n.author }}<!--/email_off--></span>{% endif %} · {{ n.when_text }}</div>
-            <div class="note-body">{{ n.body }}</div>
+            <div class="note-body"><!--email_off-->{{ n.body }}<!--/email_off--></div>
           </div>
           {% endfor %}
           {% if notes|length == 0 %}<div class="note-empty">No comments yet — be the first to comment.</div>{% endif %}
