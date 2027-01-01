@@ -1136,7 +1136,15 @@ async fn process_mail(app: &App, raw: &[u8]) -> anyhow::Result<()> {
         .ok()
         .flatten()
         .is_some();
-    let is_out = m.from_addr == office_lower || m.cc.iter().any(|a| *a == own_lower) || is_member;
+    // A JMB member writing *to* the tracker address (no CC to own) is a new report,
+    // not a reply. Replies from a member go to the resident with the tracker in CC.
+    let to_tracker = m
+        .to
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case(&own_lower) || a.eq_ignore_ascii_case(&office_lower));
+    let is_out = m.from_addr == office_lower
+        || m.cc.iter().any(|a| a.eq_ignore_ascii_case(&own_lower))
+        || (is_member && !to_tracker);
 
     if is_out {
         let mut ticket_id: Option<i64> = None;
@@ -1181,8 +1189,16 @@ async fn process_mail(app: &App, raw: &[u8]) -> anyhow::Result<()> {
                 .map(|(id, _)| *id);
         }
 
-        let reply_to = ticket_id.unwrap_or(0);
-        if let Some(tid) = ticket_id {
+        // Never store an orphaned outgoing message (it would be invisible in the UI).
+        let Some(tid) = ticket_id else {
+            println!(
+                "ingest: emel keluar daripada {} tanpa tiket sepadan, dilangkau",
+                m.from_addr
+            );
+            return Ok(());
+        };
+        let reply_to = tid;
+        if Some(tid).is_some() {
             sqlx::query(
                 "UPDATE tickets SET status = 'replied', replied_at = ?, reply_message_id = ? WHERE id = ? AND status = 'open'",
             )
