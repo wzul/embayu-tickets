@@ -20,6 +20,33 @@
     <a class="btn small" href="/laporan.csv?m={{ month }}">Download CSV</a>
   </div>
 
+  <div class="panel">
+    <div class="panel-head">
+      <div class="kicker">Issues</div>
+      <span class="panel-count">{{ issue_stats.active }} still open</span>
+    </div>
+    <div class="issue-day-stats">
+      <div class="mini-stat"><b>{{ issue_stats.created }}</b><span>created this month</span></div>
+      <div class="mini-stat"><b>{{ issue_stats.resolved }}</b><span>resolved this month</span></div>
+      <div class="mini-stat"><b>{{ issue_stats.active }}</b><span>open now</span></div>
+      <div class="mini-stat {% if issue_stats.overdue > 0 %}warn{% endif %}"><b>{{ issue_stats.overdue }}</b><span>overdue</span></div>
+    </div>
+    {% for it in issue_stats["items"] %}
+    <a class="simple-row" href="/issues/{{ it.id }}">
+      <div class="avatar pri-avatar p-{{ it.priority_class }}">!</div>
+      <div class="mid">
+        <div class="who">{{ it.title }}</div>
+        <div class="subj">{{ it.category }}{% if it.location %} · {{ it.location }}{% endif %}{% if it.assignee %} · {{ it.assignee }}{% endif %}</div>
+      </div>
+      <div class="right">
+        <span class="iss-pill p-{{ it.priority_class }}">{{ it.priority_label }}</span>
+        <div class="age {% if it.late %}late{% endif %}">{% if it.late_text %}{{ it.late_text }}{% elif it.has_due %}{{ it.due_text }}{% endif %}</div>
+      </div>
+    </a>
+    {% endfor %}
+    {% if issue_stats["items"]|length == 0 %}<div class="empty">No issues this month.</div>{% endif %}
+  </div>
+
   {% if tags|length > 0 %}
   <div class="panel">
     <div class="panel-head"><div class="kicker">By tag</div></div>

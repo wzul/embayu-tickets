@@ -176,3 +176,23 @@ The binary serves HTTP (axum) and SMTP (tokio) in the same process. Source layou
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+
+## Issue tracker
+
+Besides email tickets, the portal tracks maintenance/safety issues logged from WhatsApp,
+walk-ins or phone calls (e.g. an uncovered pool suction port).
+
+- **New issue** (`/issues/new`): title, category, location, priority (Urgent/High/Normal/Low),
+  reporter name + contact, assignee (JMB member or contractor), target date, description and up
+  to 10 photos/PDFs (25 MB each). Attach "after" photos from the issue page.
+- **Workflow:** Open → In progress → Waiting → Resolved → Closed, with an audit timeline of
+  status changes, edits and comments/photos.
+- **Overdue:** target date in the past while still Open/In progress/Waiting flags the issue and
+  rolls up into the sidebar count, Daily summary and Monthly report.
+- **Search/filters:** status tabs (All/Open/In progress/Waiting/Overdue/Resolved/Closed),
+  priority filter, top-bar live search.
+- **MCP tools:** `list_issues`, `get_issue`, `create_issue`, `update_issue`, `add_issue_update`;
+  `daily_summary` / `monthly_report` now include issue stats.
+- **Security:** login required for all issue pages and `/issue-att/{id}`; only images (non-SVG)
+  and PDFs are accepted and served with `X-Content-Type-Options: nosniff`; delete is admin-only.

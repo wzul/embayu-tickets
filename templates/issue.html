@@ -1,0 +1,156 @@
+{% extends "shell_base.html" %}
+{% block title %}Issue #{{ issue.id }} — Embayu Tickets{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="issue-back"><a href="/issues">← Issues</a></div>
+  <div class="page-head issue-head">
+    <div>
+      <div class="kicker">Issue #{{ issue.id }} · {{ issue.category }}</div>
+      <h1 class="page-title">{{ issue.title }}</h1>
+      <div class="issue-head-meta">
+        <span class="iss-pill p-{{ issue.priority_class }}">{{ issue.priority_label }}</span>
+        <span class="iss-pill st-{{ issue.status_class }}">{{ issue.status_label }}</span>
+        {% if issue.late %}<span class="iss-pill p-urgent">{{ issue.late_text }}</span>{% elif issue.late_text %}<span class="tag">{{ issue.late_text }}</span>{% endif %}
+        {% if issue.location %}<span class="meta">{{ issue.location }}</span>{% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="issue-layout">
+    <div class="issue-main-col">
+      <div class="panel issue-desc-panel">
+        <div class="kicker">Description</div>
+        {% if issue.description %}
+        <div class="issue-desc"><!--email_off-->{{ issue.description }}<!--/email_off--></div>
+        {% else %}<div class="empty">No description.</div>{% endif %}
+        {% if photos|length > 0 %}
+        <div class="issue-photos">
+          {% for p in photos %}
+          <a class="photo-thumb" href="/issue-att/{{ p.id }}" title="{{ p.filename }}" target="_blank" rel="noopener">
+            {% if p.is_image %}<img src="/issue-att/{{ p.id }}" alt="{{ p.filename }}" loading="lazy">{% else %}<span class="file-tile">PDF<span>{{ p.filename }}</span></span>{% endif %}
+          </a>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="kicker">Updates &amp; evidence</div>
+          <span class="panel-count">{{ updates|length }}</span>
+        </div>
+        {% for u in updates %}
+        <div class="issue-up {{ u.kind }}">
+          <div class="avatar sm">{{ u.author_initial }}</div>
+          <div class="issue-up-main">
+            <div class="issue-up-head">
+              <b>{{ u.author_name }}</b> <span class="meta">{{ u.when_text }}</span>
+              {% if u.kind == 'status' %}<span class="iss-tag">status</span>{% elif u.kind == 'edit' %}<span class="iss-tag">edited</span>{% elif u.kind == 'created' %}<span class="iss-tag">created</span>{% elif u.kind == 'comment' %}<span class="iss-tag">update</span>{% endif %}
+            </div>
+            {% if u.body %}<div class="issue-up-body"><!--email_off-->{{ u.body }}<!--/email_off--></div>{% endif %}
+            {% if u.photos|length > 0 %}
+            <div class="issue-photos small">
+              {% for p in u.photos %}
+              <a class="photo-thumb" href="/issue-att/{{ p.id }}" title="{{ p.filename }}" target="_blank" rel="noopener">
+                {% if p.is_image %}<img src="/issue-att/{{ p.id }}" alt="{{ p.filename }}" loading="lazy">{% else %}<span class="file-tile">PDF<span>{{ p.filename }}</span></span>{% endif %}
+              </a>
+              {% endfor %}
+            </div>
+            {% endif %}
+          </div>
+        </div>
+        {% endfor %}
+
+        <form method="post" action="/issues/{{ issue.id }}/update" enctype="multipart/form-data" class="issue-update-form">
+          <label for="up-body" class="sr-only">Add an update</label>
+          <textarea id="up-body" name="body" rows="3" placeholder="Add an update… e.g. contractor coming Thursday, filter replaced, verified"></textarea>
+          <div class="update-row">
+            <label class="file-pick">
+              <input type="file" name="photos" accept="image/*,application/pdf" multiple>
+              <span>＋ Add photo</span>
+            </label>
+            <button type="submit" class="btn small ok">Post update</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <aside class="issue-side">
+      <div class="panel issue-info">
+        <div class="kicker">Details</div>
+        <dl class="issue-dl">
+          <dt>Status</dt>
+          <dd>
+            <form method="post" action="/issues/{{ issue.id }}/status" class="status-form">
+              <select name="status" onchange="this.form.requestSubmit()" aria-label="Change status">
+                {% for s in statuses %}<option value="{{ s.key }}" {% if issue.status == s.key %}selected{% endif %}>{{ s.label }}</option>{% endfor %}
+              </select>
+            </form>
+          </dd>
+          <dt>Priority</dt>
+          <dd><span class="iss-pill p-{{ issue.priority_class }}">{{ issue.priority_label }}</span></dd>
+          <dt>Assignee</dt>
+          <dd>{% if issue.assignee %}{{ issue.assignee }}{% else %}<span class="muted">Unassigned</span>{% endif %}</dd>
+          <dt>Location</dt>
+          <dd>{% if issue.location %}{{ issue.location }}{% else %}—{% endif %}</dd>
+          <dt>Reporter</dt>
+          <dd>{% if issue.reporter_name %}{{ issue.reporter_name }}{% if issue.reporter_contact %}<br><span class="meta">{{ issue.reporter_contact }}</span>{% endif %}{% else %}—{% endif %}</dd>
+          <dt>Target date</dt>
+          <dd>{% if issue.has_due %}{{ issue.due_text }}{% if issue.late %} <span class="issue-late">{{ issue.late_text }}</span>{% elif issue.late_text %} · {{ issue.late_text }}{% endif %}{% else %}—{% endif %}</dd>
+          <dt>Created</dt>
+          <dd>{{ issue.created_text }}{% if issue.created_by_name %} · {{ issue.created_by_name }}{% endif %}</dd>
+          <dt>Updated</dt>
+          <dd>{{ issue.updated_text }}</dd>
+        </dl>
+      </div>
+
+      <details class="panel issue-edit">
+        <summary>Edit details</summary>
+        <form method="post" action="/issues/{{ issue.id }}/edit" class="issue-form compact">
+          <label for="e-title">Title</label>
+          <input id="e-title" type="text" name="title" value="{{ issue.title }}" required maxlength="480">
+          <label for="e-cat">Category</label>
+          <select id="e-cat" name="category">
+            {% for c in categories %}<option value="{{ c }}" {% if c == issue.category %}selected{% endif %}>{{ c }}</option>{% endfor %}
+          </select>
+          <label for="e-prio">Priority</label>
+          <select id="e-prio" name="priority">
+            {% for p in priorities %}<option value="{{ p.key }}" {% if p.key == issue.priority %}selected{% endif %}>{{ p.label }}</option>{% endfor %}
+          </select>
+          <label for="e-loc">Location</label>
+          <input id="e-loc" type="text" name="location" value="{{ issue.location }}" maxlength="255">
+          <label for="e-asg">Assignee</label>
+          <input id="e-asg" type="text" name="assignee" value="{{ issue.assignee }}" maxlength="160" placeholder="JMB member or contractor">
+          <div class="form-grid">
+            <div>
+              <label for="e-rep">Reporter name</label>
+              <input id="e-rep" type="text" name="reporter_name" value="{{ issue.reporter_name }}" maxlength="120">
+            </div>
+            <div>
+              <label for="e-contact">Reporter contact</label>
+              <input id="e-contact" type="text" name="reporter_contact" value="{{ issue.reporter_contact }}" maxlength="160">
+            </div>
+            <div>
+              <label for="e-due">Target date</label>
+              <input id="e-due" type="date" name="due_date" value="{{ issue.due_input }}">
+            </div>
+          </div>
+          <label for="e-desc">Description</label>
+          <textarea id="e-desc" name="description" rows="4">{{ issue.description }}</textarea>
+          <div class="form-actions"><button type="submit" class="btn small ok">Save changes</button></div>
+        </form>
+      </details>
+
+      {% if user_is_admin %}
+      <details class="panel issue-edit danger-zone">
+        <summary>Delete issue</summary>
+        <form method="post" action="/issues/{{ issue.id }}/delete" data-confirm="Delete this issue and all its photos and updates? This cannot be undone.">
+          <p class="hint">This permanently removes the issue, its photos and its update history.</p>
+          <button type="submit" class="btn small danger">Delete permanently</button>
+        </form>
+      </details>
+      {% endif %}
+    </aside>
+  </div>
+</div>
+{% endblock %}

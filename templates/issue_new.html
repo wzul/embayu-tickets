@@ -1,0 +1,61 @@
+{% extends "shell_base.html" %}
+{% block title %}New issue — Embayu Tickets{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="page-head">
+    <div><div class="kicker">Issue tracker</div><h1 class="page-title">New issue</h1></div>
+    <a class="btn small ghost" href="/issues">← Issues</a>
+  </div>
+  {% if err %}<div class="alert">{% if err == 'title' %}Title is required.{% else %}Could not save the issue. Please try again.{% endif %}</div>{% endif %}
+  <form method="post" action="/issues" enctype="multipart/form-data" class="panel issue-form">
+    <label for="i-title">Title <span class="req">*</span></label>
+    <input id="i-title" type="text" name="title" required maxlength="480" placeholder="e.g. Suction hole kolam tiada filter">
+
+    <div class="form-grid">
+      <div>
+        <label for="i-cat">Category</label>
+        <select id="i-cat" name="category">
+          {% for c in categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="i-prio">Priority</label>
+        <select id="i-prio" name="priority">
+          {% for p in priorities %}<option value="{{ p.key }}" {% if p.key == 'normal' %}selected{% endif %}>{{ p.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="i-loc">Location</label>
+        <input id="i-loc" type="text" name="location" maxlength="255" placeholder="e.g. Kolam kanak-kanak · Blok B · Aras 5">
+      </div>
+      <div>
+        <label for="i-due">Target date</label>
+        <input id="i-due" type="date" name="due_date">
+      </div>
+      <div>
+        <label for="i-rep">Reporter name</label>
+        <input id="i-rep" type="text" name="reporter_name" maxlength="120" placeholder="e.g. Mak Timah (WhatsApp group)">
+      </div>
+      <div>
+        <label for="i-contact">Reporter contact</label>
+        <input id="i-contact" type="text" name="reporter_contact" maxlength="160" placeholder="Phone / WhatsApp / email">
+      </div>
+    </div>
+
+    <label for="i-assignee">Assign to</label>
+    <input id="i-assignee" type="text" name="assignee" maxlength="160" placeholder="e.g. AquaFix Sdn Bhd (pool contractor)">
+
+    <label for="i-desc">Description</label>
+    <textarea id="i-desc" name="description" rows="5" placeholder="What happened, when, any safety risk, what has been checked…"></textarea>
+
+    <label for="i-photos">Photos / evidence</label>
+    <input id="i-photos" type="file" name="photos" accept="image/*,application/pdf" multiple>
+    <p class="hint">Up to 10 files, 25 MB each (JPG, PNG, WebP, HEIC or PDF). You can add &ldquo;after&rdquo; photos later from the issue page.</p>
+
+    <div class="form-actions">
+      <button type="submit" class="btn ok">Create issue</button>
+      <a class="btn ghost" href="/issues">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

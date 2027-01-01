@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>{% block title %}Embayu Tickets{% endblock %}</title>
-<link rel="stylesheet" href="/static/style.css?v=12">
+<link rel="stylesheet" href="/static/style.css?v=15">
 </head>
 <body>
 {% block body %}{% endblock %}
@@ -80,11 +80,14 @@
     const method = (f.getAttribute('method') || 'get').toUpperCase();
     try{
       const fd = new FormData(f);
+      const isMultipart = (f.getAttribute('enctype') || '').toLowerCase().indexOf('multipart') >= 0 || !!f.querySelector('input[type=file]');
       const body = new URLSearchParams();
-      fd.forEach(function(v, k){ body.append(k, v); });
+      if(!isMultipart){ fd.forEach(function(v, k){ if(typeof v === 'string') body.append(k, v); }); }
       let res;
       if(method === 'GET'){
         res = await fetch(action + (action.indexOf('?') >= 0 ? '&' : '?') + body.toString(), {headers:{'X-Live':'1'}, cache:'no-store'});
+      } else if(isMultipart){
+        res = await fetch(action, {method:'POST', body: fd, headers:{'X-Live':'1'}, cache:'no-store'});
       } else {
         res = await fetch(action, {method:'POST', body: body.toString(), headers:{'X-Live':'1','Content-Type':'application/x-www-form-urlencoded'}, cache:'no-store'});
       }
@@ -108,9 +111,11 @@
   let searchTimer = null;
   async function runSearch(si){
     const qv = si.value.trim();
-    const url = new URL('/', location.origin);
+    const onIssues = location.pathname.indexOf('/issues') === 0;
+    const url = new URL(onIssues ? '/issues' : '/', location.origin);
     const cur = new URLSearchParams(location.search);
     ['f','from','to','tag'].forEach(function(k){ if(cur.get(k)) url.searchParams.set(k, cur.get(k)); });
+    if(onIssues){ ['status','priority'].forEach(function(k){ if(cur.get(k)) url.searchParams.set(k, cur.get(k)); }); }
     if(qv) url.searchParams.set('q', qv);
     const target = url.pathname + url.search;
     try{

@@ -7,7 +7,7 @@ const MAX_MESSAGE_BYTES: usize = 50 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Multipart, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -1750,6 +1750,23 @@ async fn shell_ctx(app: &App, user: &AuthUser, active: &str) -> serde_json::Valu
         .collect();
     let today = today_myt();
     let today_s = today.format("%Y-%m-%d").to_string();
+    let ic = sqlx::query(
+        "SELECT COUNT(*) AS all_c, CAST(COALESCE(SUM(status='open'),0) AS SIGNED) AS open_c, CAST(COALESCE(SUM(status='in_progress'),0) AS SIGNED) AS prog_c, CAST(COALESCE(SUM(status='waiting'),0) AS SIGNED) AS wait_c, CAST(COALESCE(SUM(status='resolved'),0) AS SIGNED) AS res_c, CAST(COALESCE(SUM(status='closed'),0) AS SIGNED) AS closed_c, CAST(COALESCE(SUM(status IN ('open','in_progress','waiting') AND due_date IS NOT NULL AND due_date < ?),0) AS SIGNED) AS late_c FROM issues",
+    )
+    .bind(&today_s)
+    .fetch_optional(&app.db)
+    .await
+    .ok()
+    .flatten();
+    let issue_all: i64 = ic.as_ref().map(|r| r.get("all_c")).unwrap_or(0);
+    let issue_open: i64 = ic.as_ref().map(|r| r.get("open_c")).unwrap_or(0);
+    let issue_progress: i64 = ic.as_ref().map(|r| r.get("prog_c")).unwrap_or(0);
+    let issue_waiting: i64 = ic.as_ref().map(|r| r.get("wait_c")).unwrap_or(0);
+    let issue_resolved: i64 = ic.as_ref().map(|r| r.get("res_c")).unwrap_or(0);
+    let issue_closed: i64 = ic.as_ref().map(|r| r.get("closed_c")).unwrap_or(0);
+    let issue_overdue: i64 = ic.as_ref().map(|r| r.get("late_c")).unwrap_or(0);
+    let search_action = if active.starts_with("issue") { "/issues" } else { "/" };
+    let search_placeholder = if active.starts_with("issue") { "Search issues…" } else { "Search emails…" };
     let quick_7 = (today - chrono::Duration::days(6)).format("%Y-%m-%d").to_string();
     let quick_30 = (today - chrono::Duration::days(29)).format("%Y-%m-%d").to_string();
     serde_json::json!({
@@ -1774,6 +1791,16 @@ async fn shell_ctx(app: &App, user: &AuthUser, active: &str) -> serde_json::Valu
         "user_name": user.name,
         "user_is_admin": user.is_admin,
         "user_id": user.id,
+        "issue_all": issue_all,
+        "issue_open": issue_open,
+        "issue_progress": issue_progress,
+        "issue_waiting": issue_waiting,
+        "issue_resolved": issue_resolved,
+        "issue_closed": issue_closed,
+        "issue_overdue": issue_overdue,
+        "search_action": search_action,
+        "search_placeholder": search_placeholder,
+        "today_s": today_s,
     })
 }
 
@@ -3021,7 +3048,7 @@ struct DayTicketView {
 async fn day_stats(
     app: &App,
     day: chrono::NaiveDate,
-) -> (i64, i64, i64, i64, i64, String, Vec<DayTicketView>, String) {
+) -> (i64, i64, i64, i64, i64, String, Vec<DayTicketView>, String, serde_json::Value) {
     let start = myt_day_start_utc(day);
     let end = myt_day_start_utc(day + chrono::Duration::days(1));
     let now = now_utc();
@@ -3133,7 +3160,73 @@ async fn day_stats(
             facts.push_str("\n");
         }
     }
-    (total, replied, open, closed, late, avg_text, list, facts)
+    // ---- issues for the daily summary ----
+    let today = today_myt();
+    let ic_rows = sqlx::query(
+        "SELECT id, title, description, category, location, priority, status, assignee, reporter_name, reporter_contact, due_date, created_by_name, created_at, updated_at, resolved_at FROM issues WHERE created_at >= ? AND created_at < ? OR resolved_at >= ? AND resolved_at < ? OR (status NOT IN ('resolved','closed') AND (priority IN ('urgent','high') OR (due_date IS NOT NULL AND due_date < ?))) ORDER BY FIELD(priority,'urgent','high','normal','low'), (due_date IS NULL), due_date ASC, updated_at DESC LIMIT 12",
+    )
+    .bind(start).bind(end).bind(start).bind(end).bind(today)
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let created_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM issues WHERE created_at >= ? AND created_at < ?")
+        .bind(start).bind(end).fetch_one(&app.db).await.unwrap_or(0);
+    let resolved_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM issues WHERE resolved_at >= ? AND resolved_at < ?")
+        .bind(start).bind(end).fetch_one(&app.db).await.unwrap_or(0);
+    let open_urgent_high: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM issues WHERE status NOT IN ('resolved','closed') AND priority IN ('urgent','high')")
+        .fetch_one(&app.db).await.unwrap_or(0);
+    let overdue_issues: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM issues WHERE status NOT IN ('resolved','closed') AND due_date IS NOT NULL AND due_date < ?")
+        .bind(today).fetch_one(&app.db).await.unwrap_or(0);
+    let mut issue_items: Vec<serde_json::Value> = Vec::new();
+    let mut issue_facts: Vec<String> = Vec::new();
+    for r in ic_rows {
+        let card = issue_card_from_row(&r, today);
+        issue_facts.push(format!(
+            "- #{} [{}] {} | {} | {}{}{}{}",
+            card.id,
+            card.priority_label,
+            card.title,
+            issue_status_label(&card.status),
+            if card.category.is_empty() { String::new() } else { format!(" | {}", card.category) },
+            if card.location.is_empty() { String::new() } else { format!(" | {}", card.location) },
+            if card.assignee.is_empty() { String::new() } else { format!(" | assignee: {}", card.assignee) },
+            if card.has_due { format!(" | due {}", card.due_text) } else { String::new() }
+        ));
+        issue_items.push(serde_json::json!({
+            "id": card.id,
+            "title": card.title,
+            "category": card.category,
+            "location": card.location,
+            "priority_label": card.priority_label,
+            "priority_class": card.priority_class,
+            "status_label": issue_status_label(&card.status),
+            "status_class": issue_status_class(&card.status),
+            "assignee": card.assignee,
+            "late": card.late,
+            "late_text": card.late_text,
+            "due_text": card.due_text,
+            "has_due": card.has_due
+        }));
+    }
+    facts.push_str(&format!(
+        "\nIssues created today: {}\nIssues resolved today: {}\nOpen urgent/high issues (all time): {}\nOverdue issues (all time): {}\n",
+        created_count, resolved_count, open_urgent_high, overdue_issues
+    ));
+    if !issue_facts.is_empty() {
+        facts.push_str("Issues needing attention (urgent/high/overdue or touched today):\n");
+        for l in &issue_facts {
+            facts.push_str(l);
+            facts.push_str("\n");
+        }
+    }
+    let issue_stats = serde_json::json!({
+        "created": created_count,
+        "resolved": resolved_count,
+        "urgent_high": open_urgent_high,
+        "overdue": overdue_issues,
+        "items": issue_items
+    });
+    (total, replied, open, closed, late, avg_text, list, facts, issue_stats)
 }
 
 async fn ringkasan_get(
@@ -3142,7 +3235,7 @@ async fn ringkasan_get(
     Query(q): Query<DayQuery>,
 ) -> Response {
     let day = q.d.as_deref().and_then(parse_day).unwrap_or_else(today_myt);
-    let (total, replied, open, closed, late, avg_text, tickets, _facts) = day_stats(&app, day).await;
+    let (total, replied, open, closed, late, avg_text, tickets, _facts, issue_stats) = day_stats(&app, day).await;
     let day_str = day.format("%Y-%m-%d").to_string();
     let mut summary: Option<String> = sqlx::query("SELECT summary FROM daily_summaries WHERE day = ?")
         .bind(&day_str)
@@ -3185,7 +3278,7 @@ async fn ringkasan_get(
                 let fail_key2 = fail_key.clone();
                 let day_str2 = day_str.clone();
                 tokio::spawn(async move {
-                    let (_t, _r, _o, _c, _l, _a, _list, facts) = day_stats(&app2, day).await;
+                    let (_t, _r, _o, _c, _l, _a, _list, facts, _is) = day_stats(&app2, day).await;
                     match llm_summary(&app2, &facts).await {
                         Ok(text) => {
                             let _ = sqlx::query(
@@ -3238,6 +3331,7 @@ async fn ringkasan_get(
             overdue_days => app.overdue_days,
             avg_text => avg_text,
             tickets => tickets,
+            issue_stats => issue_stats,
             summary => summary.clone(),
             summary_html => summary.as_deref().map(render_summary_md),
             pending => pending,
@@ -3260,7 +3354,7 @@ async fn ringkasan_generate(
     let Some(day) = parse_day(&form.day) else {
         return Redirect::to("/ringkasan").into_response();
     };
-    let (_t, _r, _o, _c, _l, _a, _list, facts) = day_stats(&app, day).await;
+    let (_t, _r, _o, _c, _l, _a, _list, facts, _is) = day_stats(&app, day).await;
     match llm_summary(&app, &facts).await {
         Ok(text) => {
             let _ = sqlx::query(
@@ -3413,6 +3507,28 @@ async fn laporan_get(State(app): State<App>, user: AuthUser, Query(q): Query<Mon
     let pct = if total > 0 { (replied * 100) / total } else { 0 };
     let prev = (start - chrono::Duration::days(1)).format("%Y-%m").to_string();
     let next = end.format("%Y-%m").to_string();
+    let mstart = myt_day_start_utc(start);
+    let mend = myt_day_start_utc(end);
+    let today = today_myt();
+    let iss_created: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM issues WHERE created_at >= ? AND created_at < ?")
+        .bind(mstart).bind(mend).fetch_one(&app.db).await.unwrap_or(0);
+    let iss_resolved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM issues WHERE resolved_at >= ? AND resolved_at < ?")
+        .bind(mstart).bind(mend).fetch_one(&app.db).await.unwrap_or(0);
+    let iss_active: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM issues WHERE status NOT IN ('resolved','closed')")
+        .fetch_one(&app.db).await.unwrap_or(0);
+    let iss_overdue: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM issues WHERE status NOT IN ('resolved','closed') AND due_date IS NOT NULL AND due_date < ?")
+        .bind(today).fetch_one(&app.db).await.unwrap_or(0);
+    let iss_rows = sqlx::query("SELECT id, title, description, category, location, priority, status, assignee, reporter_name, reporter_contact, due_date, created_by_name, created_at, updated_at FROM issues WHERE (created_at >= ? AND created_at < ?) OR (status NOT IN ('resolved','closed') AND (priority IN ('urgent','high') OR (due_date IS NOT NULL AND due_date < ?))) ORDER BY FIELD(priority,'urgent','high','normal','low'), (due_date IS NULL), due_date ASC, updated_at DESC LIMIT 8")
+        .bind(mstart).bind(mend).bind(today).fetch_all(&app.db).await.unwrap_or_default();
+    let iss_items: Vec<serde_json::Value> = iss_rows.iter().map(|r| {
+        let c = issue_card_from_row(r, today);
+        serde_json::json!({
+            "id": c.id, "title": c.title, "category": c.category, "location": c.location, "priority_label": c.priority_label,
+            "priority_class": c.priority_class, "status_label": issue_status_label(&c.status), "status_class": issue_status_class(&c.status),
+            "assignee": c.assignee, "late": c.late, "late_text": c.late_text, "has_due": c.has_due, "due_text": c.due_text
+        })
+    }).collect();
+    let issue_stats = serde_json::json!({"created": iss_created, "resolved": iss_resolved, "active": iss_active, "overdue": iss_overdue, "items": iss_items});
     let extra = context! {
             month => m,
             month_label => format!("{} {}", MONTHS_EN[(start.month0() as usize).min(11)], start.year()),
@@ -3426,6 +3542,7 @@ async fn laporan_get(State(app): State<App>, user: AuthUser, Query(q): Query<Mon
             tickets => tickets,
             tags => tags,
             days => days,
+            issue_stats => issue_stats,
             user_name => user.name,
             user_is_admin => user.is_admin,
         };
@@ -3465,6 +3582,872 @@ async fn laporan_csv(State(app): State<App>, _user: AuthUser, Query(q): Query<Mo
             ),
         ],
         out,
+    )
+        .into_response()
+}
+
+
+// ---------------- Issue tracker ----------------
+
+const ISSUE_CATEGORIES: &[&str] = &[
+    "Pool & Safety",
+    "Plumbing",
+    "Electrical",
+    "Lift",
+    "Security",
+    "Cleanliness",
+    "Car Park",
+    "Landscaping",
+    "Finance",
+    "Other",
+];
+
+const ISSUE_STATUSES: &[(&str, &str)] = &[
+    ("open", "Open"),
+    ("in_progress", "In progress"),
+    ("waiting", "Waiting"),
+    ("resolved", "Resolved"),
+    ("closed", "Closed"),
+];
+
+const ISSUE_PRIORITIES: &[(&str, &str)] = &[
+    ("urgent", "Urgent"),
+    ("high", "High"),
+    ("normal", "Normal"),
+    ("low", "Low"),
+];
+
+fn issue_status_label(st: &str) -> &'static str {
+    match st {
+        "in_progress" => "In progress",
+        "waiting" => "Waiting",
+        "resolved" => "Resolved",
+        "closed" => "Closed",
+        _ => "Open",
+    }
+}
+
+fn issue_status_class(st: &str) -> &'static str {
+    match st {
+        "in_progress" => "progress",
+        "waiting" => "waiting",
+        "resolved" => "resolved",
+        "closed" => "closed",
+        _ => "open",
+    }
+}
+
+fn issue_priority_label(p: &str) -> &'static str {
+    match p {
+        "urgent" => "Urgent",
+        "high" => "High",
+        "low" => "Low",
+        _ => "Normal",
+    }
+}
+
+fn issue_priority_class(p: &str) -> &'static str {
+    match p {
+        "urgent" => "urgent",
+        "high" => "high",
+        "low" => "low",
+        _ => "normal",
+    }
+}
+
+fn clean_issue_category(c: &str) -> String {
+    if ISSUE_CATEGORIES.contains(&c) {
+        c.to_string()
+    } else {
+        "Other".to_string()
+    }
+}
+
+fn valid_issue_status(st: &str) -> bool {
+    ISSUE_STATUSES.iter().any(|(k, _)| *k == st)
+}
+
+fn valid_issue_priority(p: &str) -> bool {
+    ISSUE_PRIORITIES.iter().any(|(k, _)| *k == p)
+}
+
+fn clean_filename(name: &str) -> String {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
+        .take(180)
+        .collect();
+    if cleaned.trim().is_empty() {
+        "attachment".to_string()
+    } else {
+        cleaned.trim().to_string()
+    }
+}
+
+/// Only allow image (non-svg) and PDF uploads so we never serve active HTML/JS inline.
+fn safe_issue_content_type(declared: &str, filename: &str) -> Option<String> {
+    let ct = declared.split(';').next().unwrap_or("").trim().to_lowercase();
+    let lower = filename.to_lowercase();
+    let is_pdf_ext = lower.ends_with(".pdf");
+    if ct == "application/pdf" || (ct.is_empty() && is_pdf_ext) {
+        return Some("application/pdf".to_string());
+    }
+    if lower.ends_with(".svg") || ct.contains("svg") || ct.contains("html") {
+        return None;
+    }
+    let ok_image = matches!(
+        ct.as_str(),
+        "image/jpeg" | "image/jpg" | "image/png" | "image/webp" | "image/gif" | "image/heic" | "image/heif"
+    );
+    if ok_image {
+        return Some(if ct == "image/jpg" { "image/jpeg".to_string() } else { ct });
+    }
+    // Phone uploads sometimes arrive as application/octet-stream with an image extension.
+    if ct.is_empty() || ct == "application/octet-stream" {
+        let by_ext = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            Some("image/jpeg")
+        } else if lower.ends_with(".png") {
+            Some("image/png")
+        } else if lower.ends_with(".webp") {
+            Some("image/webp")
+        } else if lower.ends_with(".gif") {
+            Some("image/gif")
+        } else if lower.ends_with(".heic") {
+            Some("image/heic")
+        } else if lower.ends_with(".heif") {
+            Some("image/heif")
+        } else if is_pdf_ext {
+            Some("application/pdf")
+        } else {
+            None
+        };
+        return by_ext.map(|x| x.to_string());
+    }
+    None
+}
+
+#[derive(Serialize, Clone)]
+struct IssuePhotoView {
+    id: i64,
+    filename: String,
+    size_text: String,
+    is_image: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct IssueUpdateView {
+    id: i64,
+    kind: String,
+    author_name: String,
+    author_initial: String,
+    body: String,
+    when_text: String,
+    photos: Vec<IssuePhotoView>,
+}
+
+#[derive(Serialize, Clone)]
+struct IssueCardView {
+    id: i64,
+    title: String,
+    category: String,
+    location: String,
+    priority: String,
+    priority_label: String,
+    priority_class: String,
+    status: String,
+    status_label: String,
+    status_class: String,
+    assignee: String,
+    reporter_name: String,
+    reporter_contact: String,
+    has_due: bool,
+    due_text: String,
+    due_input: String,
+    late: bool,
+    late_text: String,
+    age_text: String,
+    created_text: String,
+    updated_text: String,
+    initial: String,
+    photo_count: i64,
+    update_count: i64,
+    description: String,
+    created_by_name: String,
+}
+
+fn issue_card_from_row(r: &sqlx::mysql::MySqlRow, today: chrono::NaiveDate) -> IssueCardView {
+    let id: i64 = r.get("id");
+    let title: String = r.get("title");
+    let category: String = r.get("category");
+    let location: String = r.get::<Option<String>, _>("location").unwrap_or_default();
+    let priority: String = r.get("priority");
+    let status: String = r.get("status");
+    let assignee: String = r.get::<Option<String>, _>("assignee").unwrap_or_default();
+    let reporter_name: String = r.get::<Option<String>, _>("reporter_name").unwrap_or_default();
+    let reporter_contact: String = r.get::<Option<String>, _>("reporter_contact").unwrap_or_default();
+    let due_date: Option<chrono::NaiveDate> = r.get("due_date");
+    let created_at: NaiveDateTime = r.get("created_at");
+    let updated_at: NaiveDateTime = r.get("updated_at");
+    let created_by_name: String = r.get::<Option<String>, _>("created_by_name").unwrap_or_default();
+    let description: String = r.get::<Option<String>, _>("description").unwrap_or_default();
+    let active = !matches!(status.as_str(), "resolved" | "closed");
+    let mut late = false;
+    let mut late_text = String::new();
+    if let Some(d) = due_date {
+        if active {
+            if d < today {
+                late = true;
+                late_text = format!("Overdue {} day{}", (today - d).num_days(), if (today - d).num_days() == 1 { "" } else { "s" });
+            } else if d == today {
+                late_text = "Due today".to_string();
+            } else if (d - today).num_days() <= 3 {
+                late_text = format!("Due in {} day{}", (d - today).num_days(), if (d - today).num_days() == 1 { "" } else { "s" });
+            }
+        }
+    }
+    let initial = title.chars().next().unwrap_or('?').to_uppercase().to_string();
+    IssueCardView {
+        id,
+        title,
+        category,
+        location,
+        priority_label: issue_priority_label(&priority).to_string(),
+        priority_class: issue_priority_class(&priority).to_string(),
+        status_label: issue_status_label(&status).to_string(),
+        status_class: issue_status_class(&status).to_string(),
+        priority,
+        status,
+        assignee,
+        reporter_name,
+        reporter_contact,
+        has_due: due_date.is_some(),
+        due_text: due_date.map(|d| d.format("%d %b %Y").to_string()).unwrap_or_default(),
+        due_input: due_date.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+        late,
+        late_text,
+        age_text: fmt_span(created_at, now_utc()),
+        created_text: myt(created_at).format("%d %b %Y, %H:%M").to_string(),
+        updated_text: myt(updated_at).format("%d %b %Y, %H:%M").to_string(),
+        initial,
+        photo_count: 0,
+        update_count: 0,
+        description,
+        created_by_name,
+    }
+}
+
+#[derive(Deserialize)]
+struct IssueListQuery {
+    status: Option<String>,
+    priority: Option<String>,
+    q: Option<String>,
+}
+
+async fn issues_list(
+    State(app): State<App>,
+    user: AuthUser,
+    Query(q): Query<IssueListQuery>,
+) -> Response {
+    let status = q.status.unwrap_or_else(|| "all".into());
+    let priority = q.priority.unwrap_or_else(|| "all".into());
+    let qtext = q.q.unwrap_or_default().trim().to_string();
+    let today = today_myt();
+    let mut qb = sqlx::QueryBuilder::<sqlx::MySql>::new(
+        "SELECT i.id, i.title, i.description, i.category, i.location, i.priority, i.status, i.reporter_name, i.reporter_contact, i.assignee, i.due_date, i.created_by_name, i.created_at, i.updated_at, (SELECT COUNT(*) FROM issue_attachments a WHERE a.issue_id = i.id) AS photo_count, (SELECT COUNT(*) FROM issue_updates u WHERE u.issue_id = i.id AND u.kind = 'comment') AS update_count FROM issues i WHERE 1 = 1",
+    );
+    if valid_issue_status(&status) {
+        qb.push(" AND i.status = ").push_bind(status.clone());
+    } else if status == "overdue" {
+        qb.push(" AND i.status IN ('open','in_progress','waiting') AND i.due_date IS NOT NULL AND i.due_date < ")
+            .push_bind(today);
+    } else {
+        qb.push(" AND i.status <> 'closed'");
+    }
+    if valid_issue_priority(&priority) {
+        qb.push(" AND i.priority = ").push_bind(priority.clone());
+    }
+    if !qtext.is_empty() {
+        let like = format!("%{qtext}%");
+        qb.push(" AND (i.title LIKE ").push_bind(like.clone())
+            .push(" OR i.description LIKE ").push_bind(like.clone())
+            .push(" OR i.location LIKE ").push_bind(like.clone())
+            .push(" OR i.assignee LIKE ").push_bind(like.clone())
+            .push(" OR i.reporter_name LIKE ").push_bind(like.clone())
+            .push(" OR i.reporter_contact LIKE ").push_bind(like.clone())
+            .push(" OR i.category LIKE ").push_bind(like.clone())
+            .push(" OR CAST(i.id AS CHAR) = ").push_bind(qtext.trim_start_matches('#').to_string())
+            .push(")");
+    }
+    qb.push(" ORDER BY FIELD(i.status, 'open', 'in_progress', 'waiting', 'resolved', 'closed'), FIELD(i.priority, 'urgent', 'high', 'normal', 'low'), (i.due_date IS NULL), i.due_date ASC, i.updated_at DESC LIMIT 300");
+    let rows = qb.build().fetch_all(&app.db).await.unwrap_or_default();
+    let mut items: Vec<IssueCardView> = Vec::new();
+    for r in rows {
+        let mut card = issue_card_from_row(&r, today);
+        card.photo_count = r.get("photo_count");
+        card.update_count = r.get("update_count");
+        items.push(card);
+    }
+    let total_shown = items.len();
+    let tab_defs: [(&str, &str); 6] = [
+        ("open", "Open"),
+        ("in_progress", "In progress"),
+        ("waiting", "Waiting"),
+        ("overdue", "Overdue"),
+        ("resolved", "Resolved"),
+        ("closed", "Closed"),
+    ];
+    let status_tabs = tab_defs
+        .iter()
+        .map(|(k, l)| serde_json::json!({"key": k, "label": l, "active": status == *k}))
+        .collect::<Vec<_>>();
+    let priority_opts = ISSUE_PRIORITIES
+        .iter()
+        .map(|(k, l)| serde_json::json!({"key": k, "label": l, "active": priority == *k}))
+        .collect::<Vec<_>>();
+    let extra = context! {
+        issues => items,
+        status_sel => status.clone(),
+        priority_sel => priority.clone(),
+        q => qtext.clone(),
+        shown => total_shown,
+        status_tabs => status_tabs,
+        priority_opts => priority_opts,
+        categories => ISSUE_CATEGORIES.to_vec(),
+        user_name => user.name,
+        user_is_admin => user.is_admin,
+    };
+    render(&app, "issues.html", page_ctx(&app, &user, "issues", extra).await)
+}
+
+#[derive(Deserialize)]
+struct IssueErrQuery {
+    err: Option<String>,
+    ok: Option<String>,
+}
+
+async fn issue_new_get(
+    State(app): State<App>,
+    user: AuthUser,
+    Query(q): Query<IssueErrQuery>,
+) -> Response {
+    let extra = context! {
+        err => q.err.unwrap_or_default(),
+        categories => ISSUE_CATEGORIES.to_vec(),
+        priorities => ISSUE_PRIORITIES.iter().map(|(k, l)| serde_json::json!({"key": k, "label": l})).collect::<Vec<_>>(),
+        user_name => user.name,
+        user_is_admin => user.is_admin,
+    };
+    render(&app, "issue_new.html", page_ctx(&app, &user, "issue_new", extra).await)
+}
+
+struct UploadFile {
+    filename: String,
+    content_type: String,
+    data: Vec<u8>,
+}
+
+async fn issue_create(
+    State(app): State<App>,
+    user: AuthUser,
+    mut mp: Multipart,
+) -> Response {
+    let mut title = String::new();
+    let mut description = String::new();
+    let mut category = String::from("Other");
+    let mut location = String::new();
+    let mut priority = String::from("normal");
+    let mut reporter_name = String::new();
+    let mut reporter_contact = String::new();
+    let mut assignee = String::new();
+    let mut due_date_s = String::new();
+    let mut files: Vec<UploadFile> = Vec::new();
+    let mut total_bytes: usize = 0;
+    let mut bad_type = false;
+    while let Ok(Some(field)) = mp.next_field().await {
+        let name = field.name().unwrap_or("").to_string();
+        if let Some(fname) = field.file_name().map(|x| x.to_string()) {
+            if fname.trim().is_empty() {
+                continue;
+            }
+            let ct = field.content_type().unwrap_or("").to_string();
+            let data = match field.bytes().await {
+                Ok(b) => b.to_vec(),
+                Err(_) => continue,
+            };
+            if data.is_empty() {
+                continue;
+            }
+            let Some(safe_ct) = safe_issue_content_type(&ct, &fname) else {
+                bad_type = true;
+                continue;
+            };
+            if data.len() > MAX_ATTACHMENT_BYTES || total_bytes + data.len() > MAX_MESSAGE_BYTES || files.len() >= 10 {
+                bad_type = true;
+                continue;
+            }
+            total_bytes += data.len();
+            files.push(UploadFile {
+                filename: clean_filename(&fname),
+                content_type: safe_ct,
+                data,
+            });
+        } else {
+            let val = field.text().await.unwrap_or_default();
+            match name.as_str() {
+                "title" => title = val.trim().to_string(),
+                "description" => description = val.trim().to_string(),
+                "category" => category = val.trim().to_string(),
+                "location" => location = val.trim().to_string(),
+                "priority" => priority = val.trim().to_string(),
+                "reporter_name" => reporter_name = val.trim().to_string(),
+                "reporter_contact" => reporter_contact = val.trim().to_string(),
+                "assignee" => assignee = val.trim().to_string(),
+                "due_date" => due_date_s = val.trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+    if title.is_empty() {
+        return Redirect::to("/issues/new?err=title").into_response();
+    }
+    if bad_type {
+        // continue but remember; handled below
+    }
+    let category = clean_issue_category(&category);
+    let priority = if valid_issue_priority(&priority) { priority } else { "normal".to_string() };
+    let due_date = chrono::NaiveDate::parse_from_str(&due_date_s, "%Y-%m-%d").ok();
+    let now = now_utc();
+    let res = sqlx::query(
+        "INSERT INTO issues (title, description, category, location, priority, status, reporter_name, reporter_contact, assignee, due_date, created_by_email, created_by_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(if title.len() > 480 { &title[..480] } else { &title })
+    .bind(&description)
+    .bind(&category)
+    .bind(&location)
+    .bind(&priority)
+    .bind(&reporter_name)
+    .bind(&reporter_contact)
+    .bind(&assignee)
+    .bind(due_date)
+    .bind(&user.email)
+    .bind(&user.name)
+    .bind(now)
+    .bind(now)
+    .execute(&app.db)
+    .await;
+    let issue_id = match res {
+        Ok(r) => r.last_insert_id() as i64,
+        Err(e) => {
+            eprintln!("issue create: {e:#}");
+            return Redirect::to("/issues/new?err=save").into_response();
+        }
+    };
+    let _ = sqlx::query(
+        "INSERT INTO issue_updates (issue_id, author_email, author_name, kind, body, created_at) VALUES (?, ?, ?, 'created', ?, ?)",
+    )
+    .bind(issue_id)
+    .bind(&user.email)
+    .bind(&user.name)
+    .bind("Issue created")
+    .bind(now)
+    .execute(&app.db)
+    .await;
+    for f in &files {
+        let _ = sqlx::query(
+            "INSERT INTO issue_attachments (issue_id, update_id, filename, content_type, size_bytes, data, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?)",
+        )
+        .bind(issue_id)
+        .bind(&f.filename)
+        .bind(&f.content_type)
+        .bind(f.data.len() as i64)
+        .bind(&f.data)
+        .bind(now)
+        .execute(&app.db)
+        .await;
+    }
+    invalidate_summary(&app, now).await;
+    notify(&app, "issues");
+    Redirect::to(&format!("/issues/{issue_id}")).into_response()
+}
+
+async fn issue_detail(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Response {
+    let row = sqlx::query(
+        "SELECT id, title, description, category, location, priority, status, reporter_name, reporter_contact, assignee, due_date, created_by_name, created_by_email, created_at, updated_at, resolved_at, closed_at FROM issues WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&app.db)
+    .await
+    .ok()
+    .flatten();
+    let Some(row) = row else {
+        return (StatusCode::NOT_FOUND, "Issue not found").into_response();
+    };
+    let today = today_myt();
+    let mut card = issue_card_from_row(&row, today);
+    card.description = row.get::<Option<String>, _>("description").unwrap_or_default();
+    card.created_by_name = row.get::<Option<String>, _>("created_by_name").unwrap_or_default();
+    let photo_count: i64 = sqlx::query("SELECT COUNT(*) AS c FROM issue_attachments WHERE issue_id = ?")
+        .bind(id)
+        .fetch_one(&app.db)
+        .await
+        .map(|r| r.get("c"))
+        .unwrap_or(0);
+    card.photo_count = photo_count;
+
+    // attachments grouped by update_id (NULL = attached at creation)
+    let arows = sqlx::query(
+        "SELECT id, update_id, filename, content_type, size_bytes FROM issue_attachments WHERE issue_id = ? ORDER BY id ASC",
+    )
+    .bind(id)
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let mut photos: Vec<IssuePhotoView> = Vec::new();
+    let mut by_update: std::collections::HashMap<i64, Vec<IssuePhotoView>> = std::collections::HashMap::new();
+    for a in arows {
+        let view = IssuePhotoView {
+            id: a.get("id"),
+            filename: a.get("filename"),
+            size_text: fmt_size(a.get("size_bytes")),
+            is_image: a.get::<String, _>("content_type").starts_with("image/"),
+        };
+        let uid: Option<i64> = a.get("update_id");
+        match uid {
+            Some(u) => by_update.entry(u).or_default().push(view),
+            None => photos.push(view),
+        }
+    }
+
+    let urows = sqlx::query(
+        "SELECT id, kind, author_email, author_name, body, created_at FROM issue_updates WHERE issue_id = ? ORDER BY created_at ASC, id ASC",
+    )
+    .bind(id)
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let mut updates: Vec<IssueUpdateView> = Vec::new();
+    for u in urows {
+        let uid: i64 = u.get("id");
+        let author_name: String = u
+            .get::<Option<String>, _>("author_name")
+            .filter(|x| !x.trim().is_empty())
+            .or_else(|| u.get::<Option<String>, _>("author_email"))
+            .unwrap_or_else(|| "System".into());
+        let when: NaiveDateTime = u.get("created_at");
+        updates.push(IssueUpdateView {
+            id: uid,
+            kind: u.get("kind"),
+            author_initial: author_name.chars().next().unwrap_or('?').to_uppercase().to_string(),
+            body: u.get::<Option<String>, _>("body").unwrap_or_default(),
+            when_text: myt(when).format("%d %b %Y, %H:%M").to_string(),
+            photos: by_update.remove(&uid).unwrap_or_default(),
+            author_name,
+        });
+    }
+
+    let extra = context! {
+        issue => card.clone(),
+        photos => photos,
+        updates => updates,
+        categories => ISSUE_CATEGORIES.to_vec(),
+        priorities => ISSUE_PRIORITIES.iter().map(|(k, l)| serde_json::json!({"key": k, "label": l})).collect::<Vec<_>>(),
+        statuses => ISSUE_STATUSES.iter().map(|(k, l)| serde_json::json!({"key": k, "label": l})).collect::<Vec<_>>(),
+        user_name => user.name,
+        user_is_admin => user.is_admin,
+    };
+    render(&app, "issue.html", page_ctx(&app, &user, "issue", extra).await)
+}
+
+#[derive(Deserialize)]
+struct IssueStatusForm {
+    status: String,
+}
+
+async fn issue_status(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Form(form): Form<IssueStatusForm>,
+) -> Response {
+    let new_status = form.status.trim().to_string();
+    if !valid_issue_status(&new_status) {
+        return Redirect::to(&format!("/issues/{id}")).into_response();
+    }
+    let old: Option<String> = sqlx::query_scalar("SELECT status FROM issues WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let Some(old) = old else {
+        return (StatusCode::NOT_FOUND, "Issue not found").into_response();
+    };
+    if old == new_status {
+        return Redirect::to(&format!("/issues/{id}")).into_response();
+    }
+    let now = now_utc();
+    let _ = match new_status.as_str() {
+        "resolved" => sqlx::query("UPDATE issues SET status = ?, resolved_at = COALESCE(resolved_at, ?), closed_at = NULL, updated_at = ? WHERE id = ?")
+            .bind(&new_status).bind(now).bind(now).bind(id).execute(&app.db).await,
+        "closed" => sqlx::query("UPDATE issues SET status = ?, closed_at = ?, resolved_at = COALESCE(resolved_at, ?), updated_at = ? WHERE id = ?")
+            .bind(&new_status).bind(now).bind(now).bind(now).bind(id).execute(&app.db).await,
+        _ => sqlx::query("UPDATE issues SET status = ?, resolved_at = NULL, closed_at = NULL, updated_at = ? WHERE id = ?")
+            .bind(&new_status).bind(now).bind(id).execute(&app.db).await,
+    };
+    let _ = sqlx::query(
+        "INSERT INTO issue_updates (issue_id, author_email, author_name, kind, body, created_at) VALUES (?, ?, ?, 'status', ?, ?)",
+    )
+    .bind(id)
+    .bind(&user.email)
+    .bind(&user.name)
+    .bind(format!(
+        "Status changed: {} → {}",
+        issue_status_label(&old),
+        issue_status_label(&new_status)
+    ))
+    .bind(now)
+    .execute(&app.db)
+    .await;
+    invalidate_summary(&app, now).await;
+    notify(&app, "issues");
+    Redirect::to(&format!("/issues/{id}")).into_response()
+}
+
+async fn issue_add_update(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    mut mp: Multipart,
+) -> Response {
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM issues WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    if exists.is_none() {
+        return (StatusCode::NOT_FOUND, "Issue not found").into_response();
+    }
+    let mut body = String::new();
+    let mut files: Vec<UploadFile> = Vec::new();
+    let mut total_bytes: usize = 0;
+    while let Ok(Some(field)) = mp.next_field().await {
+        let name = field.name().unwrap_or("").to_string();
+        if let Some(fname) = field.file_name().map(|x| x.to_string()) {
+            if fname.trim().is_empty() {
+                continue;
+            }
+            let ct = field.content_type().unwrap_or("").to_string();
+            let data = match field.bytes().await {
+                Ok(b) => b.to_vec(),
+                Err(_) => continue,
+            };
+            if data.is_empty() {
+                continue;
+            }
+            let Some(safe_ct) = safe_issue_content_type(&ct, &fname) else {
+                continue;
+            };
+            if data.len() > MAX_ATTACHMENT_BYTES || total_bytes + data.len() > MAX_MESSAGE_BYTES || files.len() >= 10 {
+                continue;
+            }
+            total_bytes += data.len();
+            files.push(UploadFile {
+                filename: clean_filename(&fname),
+                content_type: safe_ct,
+                data,
+            });
+        } else if name == "body" {
+            body = field.text().await.unwrap_or_default().trim().to_string();
+        }
+    }
+    if body.is_empty() && files.is_empty() {
+        return Redirect::to(&format!("/issues/{id}")).into_response();
+    }
+    let now = now_utc();
+    let res = sqlx::query(
+        "INSERT INTO issue_updates (issue_id, author_email, author_name, kind, body, created_at) VALUES (?, ?, ?, 'comment', ?, ?)",
+    )
+    .bind(id)
+    .bind(&user.email)
+    .bind(&user.name)
+    .bind(if body.is_empty() { "(photo)" } else { &body })
+    .bind(now)
+    .execute(&app.db)
+    .await;
+    let update_id = res.map(|r| r.last_insert_id() as i64).unwrap_or(0);
+    for f in &files {
+        let _ = sqlx::query(
+            "INSERT INTO issue_attachments (issue_id, update_id, filename, content_type, size_bytes, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(if update_id > 0 { Some(update_id) } else { None })
+        .bind(&f.filename)
+        .bind(&f.content_type)
+        .bind(f.data.len() as i64)
+        .bind(&f.data)
+        .bind(now)
+        .execute(&app.db)
+        .await;
+    }
+    let _ = sqlx::query("UPDATE issues SET updated_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    notify(&app, "issues");
+    Redirect::to(&format!("/issues/{id}")).into_response()
+}
+
+#[derive(Deserialize)]
+struct IssueEditForm {
+    title: String,
+    description: Option<String>,
+    category: String,
+    location: Option<String>,
+    priority: String,
+    reporter_name: Option<String>,
+    reporter_contact: Option<String>,
+    assignee: Option<String>,
+    due_date: Option<String>,
+}
+
+async fn issue_edit(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+    Form(form): Form<IssueEditForm>,
+) -> Response {
+    let old = sqlx::query("SELECT title, description, category, location, priority, assignee, due_date FROM issues WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let Some(old) = old else {
+        return (StatusCode::NOT_FOUND, "Issue not found").into_response();
+    };
+    let title = form.title.trim().to_string();
+    if title.is_empty() {
+        return Redirect::to(&format!("/issues/{id}?err=title")).into_response();
+    }
+    let category = clean_issue_category(form.category.trim());
+    let priority = if valid_issue_priority(form.priority.trim()) { form.priority.trim().to_string() } else { "normal".into() };
+    let location = form.location.unwrap_or_default().trim().to_string();
+    let description = form.description.unwrap_or_default().trim().to_string();
+    let reporter_name = form.reporter_name.unwrap_or_default().trim().to_string();
+    let reporter_contact = form.reporter_contact.unwrap_or_default().trim().to_string();
+    let assignee = form.assignee.unwrap_or_default().trim().to_string();
+    let due_s = form.due_date.unwrap_or_default().trim().to_string();
+    let due_date = chrono::NaiveDate::parse_from_str(&due_s, "%Y-%m-%d").ok();
+
+    let old_title: String = old.get("title");
+    let old_cat: String = old.get("category");
+    let old_loc: String = old.get::<Option<String>, _>("location").unwrap_or_default();
+    let old_pri: String = old.get("priority");
+    let old_asg: String = old.get::<Option<String>, _>("assignee").unwrap_or_default();
+    let old_due: Option<chrono::NaiveDate> = old.get("due_date");
+    let mut changes: Vec<String> = Vec::new();
+    if old_title != title { changes.push("title".into()); }
+    if old_cat != category { changes.push("category".into()); }
+    if old_loc != location { changes.push("location".into()); }
+    if old_pri != priority { changes.push(format!("priority {} → {}", issue_priority_label(&old_pri), issue_priority_label(&priority))); }
+    if old_asg != assignee { changes.push(if assignee.is_empty() { "assignee cleared".into() } else { format!("assignee → {assignee}") }); }
+    if old_due != due_date { changes.push("due date".into()); }
+
+    let now = now_utc();
+    let _ = sqlx::query(
+        "UPDATE issues SET title = ?, description = ?, category = ?, location = ?, priority = ?, reporter_name = ?, reporter_contact = ?, assignee = ?, due_date = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(if title.len() > 480 { &title[..480] } else { &title })
+    .bind(&description)
+    .bind(&category)
+    .bind(&location)
+    .bind(&priority)
+    .bind(&reporter_name)
+    .bind(&reporter_contact)
+    .bind(&assignee)
+    .bind(due_date)
+    .bind(now)
+    .bind(id)
+    .execute(&app.db)
+    .await;
+    if !changes.is_empty() {
+        let _ = sqlx::query(
+            "INSERT INTO issue_updates (issue_id, author_email, author_name, kind, body, created_at) VALUES (?, ?, ?, 'edit', ?, ?)",
+        )
+        .bind(id)
+        .bind(&user.email)
+        .bind(&user.name)
+        .bind(format!("Details updated: {}", changes.join(", ")))
+        .bind(now)
+        .execute(&app.db)
+        .await;
+    }
+    notify(&app, "issues");
+    Redirect::to(&format!("/issues/{id}")).into_response()
+}
+
+async fn issue_delete(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Response {
+    if !user.is_admin {
+        return (StatusCode::FORBIDDEN, "Only the admin can delete issues.").into_response();
+    }
+    let _ = sqlx::query("DELETE FROM issue_attachments WHERE issue_id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM issue_updates WHERE issue_id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM issues WHERE id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    notify(&app, "issues");
+    Redirect::to("/issues").into_response()
+}
+
+async fn issue_attachment_download(
+    State(app): State<App>,
+    _user: AuthUser,
+    Path(id): Path<i64>,
+) -> Response {
+    let row = sqlx::query("SELECT filename, content_type, data FROM issue_attachments WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        return (StatusCode::NOT_FOUND, "Attachment not found").into_response();
+    };
+    let filename: String = row.get("filename");
+    let ct: String = row.get("content_type");
+    let data: Vec<u8> = row.get("data");
+    let inline = ct.starts_with("image/") || ct == "application/pdf";
+    let disp = format!(
+        "{}; filename=\"{}\"",
+        if inline { "inline" } else { "attachment" },
+        clean_filename(&filename)
+    );
+    (
+        [
+            (header::CONTENT_TYPE, ct),
+            (header::CONTENT_DISPOSITION, disp),
+            (header::CACHE_CONTROL, "private, max-age=300".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        data,
     )
         .into_response()
 }
@@ -3671,6 +4654,79 @@ fn mcp_tools() -> serde_json::Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {"month": {"type": "string", "description": "YYYY-MM (default current month)"}}
+            }
+        }
+        ,
+        {
+            "name": "list_issues",
+            "description": "List maintenance/safety issues from the issue tracker. Filter by status (all, active, open, in_progress, waiting, resolved, closed, overdue), priority (urgent, high, normal, low), free-text query or category. Returns id, title, category, location, priority, status, assignee, reporter, due date and overdue flag.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "enum": ["all", "active", "open", "in_progress", "waiting", "resolved", "closed", "overdue"], "description": "Filter by status (default active)"},
+                    "priority": {"type": "string", "enum": ["urgent", "high", "normal", "low"]},
+                    "query": {"type": "string", "description": "Search title, description, location, assignee, reporter or #id"},
+                    "limit": {"type": "integer", "description": "Max issues to return (default 20, max 100)"}
+                }
+            }
+        },
+        {
+            "name": "get_issue",
+            "description": "Get one issue in full: details, status, priority, assignee, due date, all update history (comments/status changes) and photo/attachment links.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"id": {"type": "integer", "description": "Issue id"}},
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "create_issue",
+            "description": "Create a new maintenance/safety issue (e.g. from a WhatsApp report). Categories: Pool & Safety, Plumbing, Electrical, Lift, Security, Cleanliness, Car Park, Landscaping, Finance, Other. Priority: urgent, high, normal, low.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "description": {"type": "string"},
+                    "category": {"type": "string"},
+                    "location": {"type": "string"},
+                    "priority": {"type": "string", "enum": ["urgent", "high", "normal", "low"]},
+                    "reporter_name": {"type": "string"},
+                    "reporter_contact": {"type": "string"},
+                    "assignee": {"type": "string", "description": "JMB member or contractor name"},
+                    "due_date": {"type": "string", "description": "YYYY-MM-DD"}
+                },
+                "required": ["title"]
+            }
+        },
+        {
+            "name": "update_issue",
+            "description": "Update an issue: status (open, in_progress, waiting, resolved, closed), priority, assignee, due date, location, category, title or description. Status changes are logged in the issue history.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "status": {"type": "string", "enum": ["open", "in_progress", "waiting", "resolved", "closed"]},
+                    "priority": {"type": "string", "enum": ["urgent", "high", "normal", "low"]},
+                    "assignee": {"type": "string"},
+                    "due_date": {"type": "string", "description": "YYYY-MM-DD (empty to clear)"},
+                    "location": {"type": "string"},
+                    "category": {"type": "string"},
+                    "title": {"type": "string"},
+                    "description": {"type": "string"}
+                },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "add_issue_update",
+            "description": "Add a comment/update to an issue (e.g. 'contractor coming Thursday', 'filter replaced, photo verified').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "issue_id": {"type": "integer"},
+                    "note": {"type": "string"}
+                },
+                "required": ["issue_id", "note"]
             }
         }
     ])
@@ -3968,7 +5024,7 @@ async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value, actor: &
         }
         "daily_summary" => {
             let day = arg_s("date").and_then(|d| parse_day(&d)).unwrap_or_else(today_myt);
-            let (total, replied, open, closed, late, avg_text, tickets, facts) = day_stats(app, day).await;
+            let (total, replied, open, closed, late, avg_text, tickets, facts, issue_stats) = day_stats(app, day).await;
             let day_str = day.format("%Y-%m-%d").to_string();
             let mut summary: Option<String> = sqlx::query("SELECT summary FROM daily_summaries WHERE day = ?")
                 .bind(&day_str)
@@ -4014,7 +5070,8 @@ async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value, actor: &
                     "overdue": late,
                     "average_reply": avg_text,
                     "summary": summary,
-                    "tickets": list
+                    "tickets": list,
+                    "issues": issue_stats
                 })
                 .to_string(),
                 false,
@@ -4044,6 +5101,241 @@ async fn mcp_call_tool(app: &App, name: &str, args: &serde_json::Value, actor: &
                 .to_string(),
                 false,
             )
+        }
+        "list_issues" => {
+            let today = today_myt();
+            let status = arg_s("status").unwrap_or_else(|| "active".into());
+            let priority = arg_s("priority");
+            let qtext = arg_s("query");
+            let limit = arg_i("limit").unwrap_or(20).clamp(1, 100);
+            let mut qb = sqlx::QueryBuilder::<sqlx::MySql>::new(
+                "SELECT id, title, description, category, location, priority, status, assignee, reporter_name, reporter_contact, due_date, created_by_name, created_at, updated_at FROM issues WHERE 1 = 1",
+            );
+            match status.as_str() {
+                "all" => {}
+                "active" => { qb.push(" AND status NOT IN ('resolved','closed')"); }
+                "overdue" => {
+                    qb.push(" AND status NOT IN ('resolved','closed') AND due_date IS NOT NULL AND due_date < ")
+                        .push_bind(today);
+                }
+                other if valid_issue_status(other) => { qb.push(" AND status = ").push_bind(other.to_string()); }
+                _ => { qb.push(" AND status NOT IN ('resolved','closed')"); }
+            }
+            if let Some(pr) = &priority {
+                if valid_issue_priority(pr) { qb.push(" AND priority = ").push_bind(pr.clone()); }
+            }
+            if let Some(qt) = &qtext {
+                let like = format!("%{qt}%");
+                qb.push(" AND (title LIKE ").push_bind(like.clone())
+                    .push(" OR description LIKE ").push_bind(like.clone())
+                    .push(" OR location LIKE ").push_bind(like.clone())
+                    .push(" OR assignee LIKE ").push_bind(like.clone())
+                    .push(" OR reporter_name LIKE ").push_bind(like.clone())
+                    .push(" OR category LIKE ").push_bind(like.clone())
+                    .push(" OR CAST(id AS CHAR) = ").push_bind(qt.trim_start_matches('#').to_string())
+                    .push(")");
+            }
+            qb.push(" ORDER BY FIELD(status, 'open', 'in_progress', 'waiting', 'resolved', 'closed'), FIELD(priority, 'urgent', 'high', 'normal', 'low'), (due_date IS NULL), due_date ASC, updated_at DESC LIMIT ")
+                .push_bind(limit);
+            let rows = qb.build().fetch_all(&app.db).await.unwrap_or_default();
+            let mut out = Vec::new();
+            for r in rows {
+                let card = issue_card_from_row(&r, today);
+                out.push(serde_json::json!({
+                    "id": card.id,
+                    "title": card.title,
+                    "category": card.category,
+                    "location": card.location,
+                    "priority": card.priority,
+                    "status": card.status,
+                    "assignee": card.assignee,
+                    "reporter_name": card.reporter_name,
+                    "reporter_contact": card.reporter_contact,
+                    "due_date": if card.has_due { card.due_input.clone() } else { String::new() },
+                    "overdue": card.late,
+                    "overdue_text": card.late_text,
+                    "created_at": card.created_text,
+                    "updated_at": card.updated_text
+                }));
+            }
+            tool_text(serde_json::json!({"issues": out, "count": out.len()}).to_string(), false)
+        }
+        "get_issue" => {
+            let Some(id) = arg_i("id") else {
+                return tool_text("id is required".into(), true);
+            };
+            let row = sqlx::query(
+                "SELECT id, title, description, category, location, priority, status, assignee, reporter_name, reporter_contact, due_date, created_by_name, created_at, updated_at FROM issues WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_optional(&app.db)
+            .await
+            .ok()
+            .flatten();
+            let Some(row) = row else {
+                return tool_text(format!("Issue #{id} not found"), true);
+            };
+            let card = issue_card_from_row(&row, today_myt());
+            let urows = sqlx::query(
+                "SELECT id, kind, author_name, body, created_at FROM issue_updates WHERE issue_id = ? ORDER BY created_at ASC, id ASC",
+            )
+            .bind(id)
+            .fetch_all(&app.db)
+            .await
+            .unwrap_or_default();
+            let mut ups = Vec::new();
+            for u in urows {
+                let when: NaiveDateTime = u.get("created_at");
+                ups.push(serde_json::json!({
+                    "kind": u.get::<String, _>("kind"),
+                    "author": u.get::<Option<String>, _>("author_name").unwrap_or_default(),
+                    "body": u.get::<Option<String>, _>("body").unwrap_or_default(),
+                    "at": myt(when).format("%Y-%m-%d %H:%M").to_string()
+                }));
+            }
+            let arows = sqlx::query("SELECT id, filename, content_type, size_bytes FROM issue_attachments WHERE issue_id = ? ORDER BY id ASC")
+                .bind(id)
+                .fetch_all(&app.db)
+                .await
+                .unwrap_or_default();
+            let atts: Vec<serde_json::Value> = arows.iter().map(|a| serde_json::json!({
+                "id": a.get::<i64, _>("id"),
+                "filename": a.get::<String, _>("filename"),
+                "content_type": a.get::<String, _>("content_type"),
+                "size_bytes": a.get::<i64, _>("size_bytes"),
+                "url": format!("https://ticket.embayu.com.my/issue-att/{}", a.get::<i64, _>("id"))
+            })).collect();
+            tool_text(serde_json::json!({
+                "id": card.id,
+                "title": card.title,
+                "description": card.description,
+                "category": card.category,
+                "location": card.location,
+                "priority": card.priority,
+                "status": card.status,
+                "assignee": card.assignee,
+                "reporter_name": card.reporter_name,
+                "reporter_contact": card.reporter_contact,
+                "due_date": if card.has_due { card.due_input.clone() } else { String::new() },
+                "overdue": card.late,
+                "overdue_text": card.late_text,
+                "created_at": card.created_text,
+                "created_by": card.created_by_name,
+                "updates": ups,
+                "attachments": atts
+            }).to_string(), false)
+        }
+        "create_issue" => {
+            let Some(title) = arg_s("title") else {
+                return tool_text("title is required".into(), true);
+            };
+            let category = clean_issue_category(&arg_s("category").unwrap_or_else(|| "Other".into()));
+            let priority = arg_s("priority").unwrap_or_else(|| "normal".into());
+            let priority = if valid_issue_priority(&priority) { priority } else { "normal".into() };
+            let due_date = arg_s("due_date").and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok());
+            let now = now_utc();
+            let res = sqlx::query(
+                "INSERT INTO issues (title, description, category, location, priority, status, reporter_name, reporter_contact, assignee, due_date, created_by_email, created_by_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(if title.len() > 480 { &title[..480] } else { &title })
+            .bind(arg_s("description").unwrap_or_default())
+            .bind(&category)
+            .bind(arg_s("location").unwrap_or_default())
+            .bind(&priority)
+            .bind(arg_s("reporter_name").unwrap_or_default())
+            .bind(arg_s("reporter_contact").unwrap_or_default())
+            .bind(arg_s("assignee").unwrap_or_default())
+            .bind(due_date)
+            .bind(&actor.email)
+            .bind(&actor.name)
+            .bind(now)
+            .bind(now)
+            .execute(&app.db)
+            .await;
+            match res {
+                Ok(r) => {
+                    let id = r.last_insert_id() as i64;
+                    let _ = sqlx::query("INSERT INTO issue_updates (issue_id, author_email, author_name, kind, body, created_at) VALUES (?, ?, ?, 'created', 'Issue created via MCP', ?)")
+                        .bind(id).bind(&actor.email).bind(&actor.name).bind(now).execute(&app.db).await;
+                    notify(app, "issues");
+                    tool_text(serde_json::json!({"ok": true, "id": id, "url": format!("https://ticket.embayu.com.my/issues/{id}")}).to_string(), false)
+                }
+                Err(e) => tool_text(format!("Create failed: {e}"), true),
+            }
+        }
+        "update_issue" => {
+            let Some(id) = arg_i("id") else {
+                return tool_text("id is required".into(), true);
+            };
+            let row = sqlx::query("SELECT title, description, category, location, priority, status, reporter_name, reporter_contact, assignee, due_date FROM issues WHERE id = ?")
+                .bind(id).fetch_optional(&app.db).await.ok().flatten();
+            let Some(row) = row else { return tool_text(format!("Issue #{id} not found"), true); };
+            let old_status: String = row.get("status");
+            let title = arg_s("title").unwrap_or_else(|| row.get("title"));
+            let description = arg_s("description").unwrap_or_else(|| row.get::<Option<String>, _>("description").unwrap_or_default());
+            let category = clean_issue_category(&arg_s("category").unwrap_or_else(|| row.get("category")));
+            let location = arg_s("location").unwrap_or_else(|| row.get::<Option<String>, _>("location").unwrap_or_default());
+            let priority_in = arg_s("priority").unwrap_or_else(|| row.get("priority"));
+            let priority = if valid_issue_priority(&priority_in) { priority_in } else { "normal".into() };
+            let reporter_name = arg_s("reporter_name").unwrap_or_else(|| row.get::<Option<String>, _>("reporter_name").unwrap_or_default());
+            let reporter_contact = arg_s("reporter_contact").unwrap_or_else(|| row.get::<Option<String>, _>("reporter_contact").unwrap_or_default());
+            let assignee = if args.get("assignee").is_some() { arg_s("assignee").unwrap_or_default() } else { row.get::<Option<String>, _>("assignee").unwrap_or_default() };
+            let old_due: Option<chrono::NaiveDate> = row.get("due_date");
+            let due_date = if args.get("due_date").is_some() {
+                arg_s("due_date").and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
+            } else { old_due };
+            let new_status = arg_s("status").unwrap_or_else(|| old_status.clone());
+            if !valid_issue_status(&new_status) {
+                return tool_text("Invalid status".into(), true);
+            }
+            let now = now_utc();
+            match new_status.as_str() {
+                "resolved" => {
+                    let _ = sqlx::query("UPDATE issues SET title=?, description=?, category=?, location=?, priority=?, status=?, reporter_name=?, reporter_contact=?, assignee=?, due_date=?, resolved_at=COALESCE(resolved_at, ?), closed_at=NULL, updated_at=? WHERE id=?")
+                        .bind(&title).bind(&description).bind(&category).bind(&location).bind(&priority).bind(&new_status)
+                        .bind(&reporter_name).bind(&reporter_contact).bind(&assignee).bind(due_date).bind(now).bind(now).bind(id).execute(&app.db).await;
+                }
+                "closed" => {
+                    let _ = sqlx::query("UPDATE issues SET title=?, description=?, category=?, location=?, priority=?, status=?, reporter_name=?, reporter_contact=?, assignee=?, due_date=?, closed_at=?, resolved_at=COALESCE(resolved_at, ?), updated_at=? WHERE id=?")
+                        .bind(&title).bind(&description).bind(&category).bind(&location).bind(&priority).bind(&new_status)
+                        .bind(&reporter_name).bind(&reporter_contact).bind(&assignee).bind(due_date).bind(now).bind(now).bind(now).bind(id).execute(&app.db).await;
+                }
+                _ => {
+                    let _ = sqlx::query("UPDATE issues SET title=?, description=?, category=?, location=?, priority=?, status=?, reporter_name=?, reporter_contact=?, assignee=?, due_date=?, resolved_at=NULL, closed_at=NULL, updated_at=? WHERE id=?")
+                        .bind(&title).bind(&description).bind(&category).bind(&location).bind(&priority).bind(&new_status)
+                        .bind(&reporter_name).bind(&reporter_contact).bind(&assignee).bind(due_date).bind(now).bind(id).execute(&app.db).await;
+                }
+            }
+            if old_status != new_status {
+                let _ = sqlx::query("INSERT INTO issue_updates (issue_id, author_email, author_name, kind, body, created_at) VALUES (?, ?, ?, 'status', ?, ?)")
+                    .bind(id).bind(&actor.email).bind(&actor.name)
+                    .bind(format!("Status changed: {} → {}", issue_status_label(&old_status), issue_status_label(&new_status)))
+                    .bind(now).execute(&app.db).await;
+            } else {
+                let _ = sqlx::query("INSERT INTO issue_updates (issue_id, author_email, author_name, kind, body, created_at) VALUES (?, ?, ?, 'edit', 'Issue updated via MCP', ?)")
+                    .bind(id).bind(&actor.email).bind(&actor.name).bind(now).execute(&app.db).await;
+            }
+            notify(app, "issues");
+            tool_text(serde_json::json!({"ok": true, "id": id, "status": new_status}).to_string(), false)
+        }
+        "add_issue_update" => {
+            let Some(issue_id) = arg_i("issue_id").or_else(|| arg_i("id")) else {
+                return tool_text("issue_id is required".into(), true);
+            };
+            let Some(note) = arg_s("note").or_else(|| arg_s("body")) else {
+                return tool_text("note is required".into(), true);
+            };
+            let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM issues WHERE id = ?")
+                .bind(issue_id).fetch_optional(&app.db).await.ok().flatten();
+            if exists.is_none() {
+                return tool_text(format!("Issue #{issue_id} not found"), true);
+            }
+            let now = now_utc();
+            let _ = sqlx::query("INSERT INTO issue_updates (issue_id, author_email, author_name, kind, body, created_at) VALUES (?, ?, ?, 'comment', ?, ?)")
+                .bind(issue_id).bind(&actor.email).bind(&actor.name).bind(&note).bind(now).execute(&app.db).await;
+            let _ = sqlx::query("UPDATE issues SET updated_at = ? WHERE id = ?").bind(now).bind(issue_id).execute(&app.db).await;
+            notify(app, "issues");
+            tool_text(serde_json::json!({"ok": true, "issue_id": issue_id}).to_string(), false)
         }
         other => tool_text(format!("Unknown tool: {other}"), true),
     }
@@ -5034,6 +6326,51 @@ async fn run_migrations(db: &MySqlPool) -> anyhow::Result<()> {
             KEY idx_oauth_refresh (refresh_hash),
             KEY idx_oauth_user (user_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS issues (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            title VARCHAR(500) NOT NULL,
+            description MEDIUMTEXT NULL,
+            category VARCHAR(60) NOT NULL DEFAULT 'Other',
+            location VARCHAR(255) NULL,
+            priority ENUM('urgent','high','normal','low') NOT NULL DEFAULT 'normal',
+            status ENUM('open','in_progress','waiting','resolved','closed') NOT NULL DEFAULT 'open',
+            reporter_name VARCHAR(120) NULL,
+            reporter_contact VARCHAR(160) NULL,
+            assignee VARCHAR(160) NULL,
+            due_date DATE NULL,
+            created_by_email VARCHAR(320) NULL,
+            created_by_name VARCHAR(120) NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL,
+            resolved_at DATETIME NULL,
+            closed_at DATETIME NULL,
+            KEY idx_issues_status (status),
+            KEY idx_issues_priority (priority),
+            KEY idx_issues_due (due_date),
+            KEY idx_issues_created (created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS issue_updates (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            issue_id BIGINT NOT NULL,
+            author_email VARCHAR(320) NULL,
+            author_name VARCHAR(120) NULL,
+            kind ENUM('comment','status','edit','created') NOT NULL DEFAULT 'comment',
+            body TEXT NULL,
+            created_at DATETIME NOT NULL,
+            KEY idx_issue_updates_issue (issue_id, created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS issue_attachments (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            issue_id BIGINT NOT NULL,
+            update_id BIGINT NULL,
+            filename VARCHAR(255) NOT NULL,
+            content_type VARCHAR(120) NOT NULL,
+            size_bytes BIGINT NOT NULL,
+            data LONGBLOB NOT NULL,
+            created_at DATETIME NOT NULL,
+            KEY idx_issue_att_issue (issue_id),
+            KEY idx_issue_att_update (update_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
     ];
     for s in stmts {
         sqlx::query(s).execute(db).await?;
@@ -5166,6 +6503,9 @@ fn build_templates() -> Environment<'static> {
         ("reset.html", include_str!("../templates/reset.html")),
         ("login_code.html", include_str!("../templates/login_code.html")),
         ("consent.html", include_str!("../templates/consent.html")),
+        ("issues.html", include_str!("../templates/issues.html")),
+        ("issue_new.html", include_str!("../templates/issue_new.html")),
+        ("issue.html", include_str!("../templates/issue.html")),
     ] {
         env.add_template(name, src).unwrap();
     }
@@ -5266,6 +6606,16 @@ async fn main() -> anyhow::Result<()> {
         .route("/account", get(account_get))
         .route("/account/name", post(account_name))
         .route("/account/password", post(account_password))
+        .route("/issues", get(issues_list))
+        .route("/issues/new", get(issue_new_get))
+        .route("/issues", post(issue_create))
+        .route("/issues/{id}", get(issue_detail))
+        .route("/issues/{id}/status", post(issue_status))
+        .route("/issues/{id}/update", post(issue_add_update))
+        .route("/issues/{id}/edit", post(issue_edit))
+        .route("/issues/{id}/delete", post(issue_delete))
+        .route("/issue-att/{id}", get(issue_attachment_download))
+        .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES))
         .with_state(app);
 
     let listener = TcpListener::bind(&bind_addr).await?;
