@@ -1,0 +1,33 @@
+{% extends "shell_base.html" %}
+{% block title %}{{ letter_title }} — Embayu JMB{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="issue-back no-print"><a href="/letters">← Letters &amp; notices</a></div>
+  <div class="letter-actions no-print">
+    <button type="button" class="btn small ok" onclick="window.print()">Print / Save as PDF</button>
+    <a class="btn small ghost" href="/letters">Edit / new letter</a>
+  </div>
+  <div class="letter-paper">
+    <div class="letter-head">
+      <div class="lh-name">JMB PANGSAPURI EMBUN BAYU</div>
+      <div class="lh-sub">Embayu Condominium · Embayu Tickets</div>
+    </div>
+    <div class="letter-meta">
+      {% if ref_no %}<div>Ruj. Kami: {{ ref_no }}</div>{% endif %}
+      <div>Tarikh: {{ letter_date_text }}</div>
+    </div>
+    <div class="letter-to">{{ salutation }}{% if unit_no %}<br>Petak: {{ unit_no }}{% endif %}</div>
+    <h2 class="letter-title">{{ letter_title }}</h2>
+    {% if subject %}<div class="letter-subject"><b>Perkara:</b> {{ subject }}</div>{% endif %}
+    <div class="letter-body">
+      {% for p in paragraphs %}<p>{{ p }}</p>{% endfor %}
+    </div>
+    <div class="letter-sign">
+      <div>Yang benar,</div>
+      <div class="sign-space"></div>
+      <div><b>{{ signer_name }}</b><br>Setiausaha<br>JMB Pangsapuri Embun Bayu</div>
+    </div>
+    <div class="letter-foot">Dokumen dijana melalui Embayu Tickets — sila semak sebelum edaran/cetakan.</div>
+  </div>
+</div>
+{% endblock %}

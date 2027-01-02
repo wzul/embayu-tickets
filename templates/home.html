@@ -11,6 +11,8 @@
       <a class="btn small ok" href="/meetings#new">＋ Meeting</a>
       <a class="btn small ghost" href="/actions#new">＋ Action</a>
       <a class="btn small ghost" href="/compliance#new">＋ Compliance</a>
+      <a class="btn small ghost" href="/documents#new">＋ Document</a>
+      <a class="btn small ghost" href="/letters">Letters</a>
     </div>
   </div>
 
@@ -110,6 +112,45 @@
       </a>
       {% endfor %}
       {% if urgent_issues|length == 0 %}<div class="empty">No urgent or overdue issues.</div>{% endif %}
+    </div>
+  </div>
+
+  <div class="ws-two">
+    <div class="panel">
+      <div class="panel-head">
+        <div class="kicker">Documents expiring</div>
+        <a class="panel-link" href="/documents">All documents →</a>
+      </div>
+      {% for d in expiring_docs %}
+      <a class="simple-row compact" href="/documents">
+        <div class="mid">
+          <div class="who">{{ d.title }}</div>
+          <div class="subj"><span class="iss-tag">{{ d.category_label }}</span> {{ d.expiry_text }}{% if d.party %} · {{ d.party }}{% endif %}</div>
+        </div>
+        <div class="right"><div class="age {% if d.expiry_state == 'expired' %}late{% else %}issue-soon{% endif %}">{{ d.expiry_label }}</div></div>
+      </a>
+      {% endfor %}
+      {% if expiring_docs|length == 0 %}<div class="empty">No documents expiring in the next 60 days.</div>{% endif %}
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="kicker">Contractors — contracts &amp; insurance</div>
+        <a class="panel-link" href="/contractors">All contractors →</a>
+      </div>
+      {% for c in expiring_contractors %}
+      <a class="simple-row compact" href="/contractors">
+        <div class="mid">
+          <div class="who">{{ c.name }}{% if c.trade %} · {{ c.trade }}{% endif %}</div>
+          <div class="subj">
+            {% if c.end_state == 'expired' or c.end_state == 'soon' %}Contract ends {{ c.end_text }} · {{ c.end_label }}{% endif %}
+            {% if c.insurance_state == 'expired' or c.insurance_state == 'soon' %} · Insurance {{ c.insurance_text }} · {{ c.insurance_label }}{% endif %}
+          </div>
+        </div>
+        <div class="right"><div class="age late">Attention</div></div>
+      </a>
+      {% endfor %}
+      {% if expiring_contractors|length == 0 %}<div class="empty">No contractor contract or insurance expiring soon.</div>{% endif %}
     </div>
   </div>
 </div>

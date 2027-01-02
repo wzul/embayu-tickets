@@ -1,0 +1,98 @@
+{% extends "shell_base.html" %}
+{% block title %}Contractors — Embayu JMB{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="page-head">
+    <div><div class="kicker">JMB Workspace</div><h1 class="page-title">Contractors</h1></div>
+  </div>
+
+  <div class="stat-grid three">
+    <div class="stat"><div class="v">{{ active_count }}</div><div class="l">active contractors</div></div>
+    <div class="stat {% if expiring_count > 0 %}warn{% endif %}"><div class="v">{{ expiring_count }}</div><div class="l">contract / insurance expiring</div></div>
+    <div class="stat"><div class="v">{{ contractors|length }}</div><div class="l">total in directory</div></div>
+  </div>
+
+  <details class="panel add-panel" id="new">
+    <summary>＋ Add contractor / service provider</summary>
+    <form method="post" action="/contractors" class="ws-form">
+      <label for="k-name">Name <span class="req">*</span></label>
+      <input id="k-name" type="text" name="name" required maxlength="150" placeholder="e.g. AquaFix Sdn Bhd">
+      <div class="form-grid grid-3">
+        <div><label for="k-trade">Trade / service</label><input id="k-trade" type="text" name="trade" maxlength="80" placeholder="e.g. Pool maintenance, Lift, Cleaning"></div>
+        <div><label for="k-person">Contact person</label><input id="k-person" type="text" name="contact_person" maxlength="120"></div>
+        <div><label for="k-phone">Phone</label><input id="k-phone" type="text" name="phone" maxlength="60"></div>
+        <div><label for="k-email">Email</label><input id="k-email" type="email" name="email" maxlength="160"></div>
+        <div><label for="k-start">Contract start</label><input id="k-start" type="date" name="contract_start"></div>
+        <div><label for="k-end">Contract end</label><input id="k-end" type="date" name="contract_end"></div>
+        <div><label for="k-fee">Fee</label><input id="k-fee" type="text" name="fee" maxlength="80" placeholder="e.g. RM 2,500 / month"></div>
+        <div><label for="k-ins">Insurance expiry</label><input id="k-ins" type="date" name="insurance_expiry"></div>
+      </div>
+      <label for="k-scope">Scope of work</label>
+      <textarea id="k-scope" name="scope" rows="2" placeholder="Scope / duties under the contract"></textarea>
+      <label for="k-notes">Notes</label>
+      <textarea id="k-notes" name="notes" rows="2"></textarea>
+      <div class="form-actions"><button type="submit" class="btn ok">Add contractor</button></div>
+    </form>
+  </details>
+
+  <div class="panel action-panel">
+    {% for c in contractors %}
+    <div class="action-item {% if not c.active %}is-done{% endif %}">
+      <div class="action-head">
+        <span class="issue-prio-dot {% if c.end_state == 'expired' or c.insurance_state == 'expired' %}p-urgent{% elif c.end_state == 'soon' or c.insurance_state == 'soon' %}p-high{% else %}p-normal{% endif %}"></span>
+        <div class="action-main">
+          <div class="action-title">{{ c.name }}{% if c.trade %} <span class="meta">· {{ c.trade }}</span>{% endif %}</div>
+          <div class="action-meta">
+            {% if c.contact_person %}<span>{{ c.contact_person }}</span>{% endif %}
+            {% if c.phone %}<span>{{ c.phone }}</span>{% endif %}
+            {% if c.email %}<span>{{ c.email }}</span>{% endif %}
+            {% if c.fee %}<span>{{ c.fee }}</span>{% endif %}
+          </div>
+          <div class="action-meta">
+            {% if c.start_text %}<span>Contract {{ c.start_text }} → {{ c.end_text }}{% if c.end_label %} · {{ c.end_label }}{% endif %}</span>{% endif %}
+            {% if c.insurance_text %}<span>Insurance expiry {{ c.insurance_text }}{% if c.insurance_label %} · {{ c.insurance_label }}{% endif %}</span>{% endif %}
+          </div>
+          {% if c.over_12_months %}<div class="issue-late" style="margin-top:4px">Contract longer than 12 months — check s21(3) SMA 2013.</div>{% endif %}
+          {% if c.scope %}<div class="action-detail">{{ c.scope }}</div>{% endif %}
+          {% if c.notes %}<div class="action-detail">{{ c.notes }}</div>{% endif %}
+        </div>
+        <div class="action-side">
+          <span class="iss-pill {% if c.active %}st-resolved{% else %}st-closed{% endif %}">{% if c.active %}Active{% else %}Inactive{% endif %}</span>
+        </div>
+      </div>
+      <details class="row-edit">
+        <summary>Edit</summary>
+        <form method="post" action="/contractors/{{ c.id }}/edit" class="ws-form compact">
+          <input type="hidden" name="back" value="/contractors">
+          <label>Name</label>
+          <input type="text" name="name" value="{{ c.name }}" required maxlength="150">
+          <div class="form-grid grid-3">
+            <div><label>Trade / service</label><input type="text" name="trade" value="{{ c.trade }}" maxlength="80"></div>
+            <div><label>Contact person</label><input type="text" name="contact_person" value="{{ c.contact_person }}" maxlength="120"></div>
+            <div><label>Phone</label><input type="text" name="phone" value="{{ c.phone }}" maxlength="60"></div>
+            <div><label>Email</label><input type="email" name="email" value="{{ c.email }}" maxlength="160"></div>
+            <div><label>Contract start</label><input type="date" name="contract_start" value="{{ c.start_input }}"></div>
+            <div><label>Contract end</label><input type="date" name="contract_end" value="{{ c.end_input }}"></div>
+            <div><label>Fee</label><input type="text" name="fee" value="{{ c.fee }}" maxlength="80"></div>
+            <div><label>Insurance expiry</label><input type="date" name="insurance_expiry" value="{{ c.insurance_input }}"></div>
+          </div>
+          <label>Scope of work</label>
+          <textarea name="scope" rows="2">{{ c.scope }}</textarea>
+          <label>Notes</label>
+          <textarea name="notes" rows="2">{{ c.notes }}</textarea>
+          <label class="check-label"><input type="checkbox" name="active" value="1" {% if c.active %}checked{% endif %}> Active contractor</label>
+          <div class="form-actions"><button type="submit" class="btn small ok">Save</button></div>
+        </form>
+        {% if user_is_admin %}
+        <form method="post" action="/contractors/{{ c.id }}/delete" data-confirm="Delete this contractor record?" class="del-form">
+          <input type="hidden" name="back" value="/contractors">
+          <button type="submit" class="btn small danger">Delete contractor</button>
+        </form>
+        {% endif %}
+      </details>
+    </div>
+    {% endfor %}
+    {% if contractors|length == 0 %}<div class="empty">No contractors in the directory yet.</div>{% endif %}
+  </div>
+</div>
+{% endblock %}

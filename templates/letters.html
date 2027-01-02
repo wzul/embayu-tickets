@@ -1,0 +1,60 @@
+{% extends "shell_base.html" %}
+{% block title %}Letters &amp; notices — Embayu JMB{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="page-head">
+    <div><div class="kicker">JMB Workspace</div><h1 class="page-title">Letters &amp; notices</h1></div>
+  </div>
+  <p class="note-plain" style="margin-top:0">Pilih templat, isi butiran, kemudian pratonton dan cetak. Semua surat menggunakan letterhead JMB Pangsapuri Embun Bayu dan ditandatangani atas nama setiausaha ({{ user_name }}).</p>
+  <form method="post" action="/letters/preview" class="panel ws-form issue-form">
+    <label for="l-kind">Template <span class="req">*</span></label>
+    <select id="l-kind" name="kind" required>
+      <option value="committee">Notis Mesyuarat Jawatankuasa (7 hari notis)</option>
+      <option value="agm">Notis Mesyuarat Agung Tahunan (14 hari notis)</option>
+      <option value="egm">Notis Mesyuarat Agung Luar Biasa (14 hari notis)</option>
+      <option value="arrears">Surat Peringatan Tunggakan Charges (14 hari)</option>
+      <option value="bylaw">Notis Penguatkuasaan By-laws</option>
+      <option value="circular">Makluman / edaran kepada penduduk</option>
+    </select>
+
+    <div class="form-grid grid-3">
+      <div><label for="l-ref">Reference no.</label><input id="l-ref" type="text" name="ref_no" maxlength="80" placeholder="e.g. JMB/2027/01"></div>
+      <div><label for="l-date">Letter date</label><input id="l-date" type="date" name="letter_date" value="{{ today_input }}"></div>
+      <div><label for="l-unit">Unit no. (optional)</label><input id="l-unit" type="text" name="unit_no" maxlength="30" placeholder="e.g. B-07-03"></div>
+    </div>
+    <label for="l-recipient">Recipient name (optional)</label>
+    <input id="l-recipient" type="text" name="recipient_name" maxlength="160" placeholder="e.g. Tuan Ahmad / Semua Pemilik Petak">
+
+    <div class="ws-sub">Untuk notis mesyuarat (committee / AGM / EGM)</div>
+    <div class="form-grid grid-3">
+      <div><label for="l-mdate">Meeting date</label><input id="l-mdate" type="date" name="meeting_date"></div>
+      <div><label for="l-mtime">Meeting time</label><input id="l-mtime" type="text" name="meeting_time" maxlength="40" placeholder="e.g. 8:00 malam"></div>
+      <div><label for="l-venue">Venue</label><input id="l-venue" type="text" name="venue" maxlength="160" placeholder="e.g. Pejabat Management Office"></div>
+    </div>
+    <label for="l-agenda">Agenda (satu item per baris)</label>
+    <textarea id="l-agenda" name="agenda" rows="4" placeholder="1. Pengesahan minit mesyuarat lepas&#10;2. Laporan kewangan&#10;3. Hal-hal lain"></textarea>
+
+    <div class="ws-sub">Untuk surat tunggakan</div>
+    <div class="form-grid grid-3">
+      <div><label for="l-amount">Amount (RM)</label><input id="l-amount" type="text" name="amount" maxlength="30" placeholder="e.g. 1,250.00"></div>
+      <div><label for="l-period">Period</label><input id="l-period" type="text" name="period" maxlength="80" placeholder="e.g. Oktober – Disember 2026"></div>
+      <div><label for="l-due">Payment deadline</label><input id="l-due" type="date" name="due_date"></div>
+    </div>
+
+    <div class="ws-sub">Untuk notis by-laws</div>
+    <div class="form-grid grid-3">
+      <div><label for="l-bylaw">By-law no.</label><input id="l-bylaw" type="text" name="bylaw_no" maxlength="40" placeholder="e.g. 12"></div>
+    </div>
+    <label for="l-breach">Breach details</label>
+    <textarea id="l-breach" name="breach" rows="2" placeholder="e.g. Parkir di kawasan larangan / ubahsuai tanpa kelulusan"></textarea>
+
+    <div class="ws-sub">Untuk edaran / makluman</div>
+    <label for="l-subject">Subject</label>
+    <input id="l-subject" type="text" name="subject" maxlength="200" placeholder="e.g. Gangguan bekalan air pada 5 Januari 2027">
+    <label for="l-body">Body</label>
+    <textarea id="l-body" name="body" rows="5" placeholder="Kandungan makluman. Pisahkan perenggan dengan baris kosong."></textarea>
+
+    <div class="form-actions"><button type="submit" class="btn ok">Preview letter</button></div>
+  </form>
+</div>
+{% endblock %}

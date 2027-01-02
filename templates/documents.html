@@ -1,0 +1,102 @@
+{% extends "shell_base.html" %}
+{% block title %}Documents — Embayu JMB{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="page-head">
+    <div><div class="kicker">JMB Workspace</div><h1 class="page-title">Documents</h1></div>
+  </div>
+  {% if err %}<div class="alert">{% if err == 'title' %}Title is required.{% elif err == 'file' %}File not accepted (allowed: PDF, Word, Excel, text, zip, images; max 25 MB; no SVG/HTML).{% else %}Could not save the document. Please try again.{% endif %}</div>{% endif %}
+
+  <details class="panel add-panel" id="new">
+    <summary>＋ Add document</summary>
+    <form method="post" action="/documents" enctype="multipart/form-data" class="ws-form">
+      <label for="d-title">Title <span class="req">*</span></label>
+      <input id="d-title" type="text" name="title" required maxlength="240" placeholder="e.g. Kontrak perkhidmatan MO 2027 / Polisi insurans bangunan">
+      <div class="form-grid grid-3">
+        <div>
+          <label for="d-cat">Category</label>
+          <select id="d-cat" name="category">
+            {% for c in categories %}<option value="{{ c.key }}">{{ c.label }}</option>{% endfor %}
+          </select>
+        </div>
+        <div><label for="d-party">Party / issuer</label><input id="d-party" type="text" name="party" maxlength="160" placeholder="e.g. CSS Decisions / Contractor"></div>
+        <div><label for="d-ref">Reference</label><input id="d-ref" type="text" name="reference" maxlength="160" placeholder="e.g. Policy no. / Contract no."></div>
+        <div><label for="d-docdate">Document date</label><input id="d-docdate" type="date" name="doc_date"></div>
+        <div><label for="d-expiry">Expiry / renewal date</label><input id="d-expiry" type="date" name="expiry_date"></div>
+        <div><label for="d-file">File attachment</label><input id="d-file" type="file" name="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,.zip,image/*"></div>
+      </div>
+      <label for="d-notes">Notes</label>
+      <textarea id="d-notes" name="notes" rows="2" placeholder="Optional notes — e.g. renewal terms, where the original is kept"></textarea>
+      <p class="hint">Optional file: PDF, Word, Excel, text, zip or image (max 25 MB). You can also save metadata only (e.g. original held in office file).</p>
+      <div class="form-actions"><button type="submit" class="btn ok">Save document</button></div>
+    </form>
+  </details>
+
+  <div class="issue-filterbar">
+    <div class="issue-tabs scroll-tabs">
+      <a class="chip {% if cat_sel == 'all' %}on{% endif %}" href="/documents?category=all{% if q %}&q={{ q|urlq }}{% endif %}">All ({{ docs|length }})</a>
+      {% for c in categories %}
+      <a class="chip {% if cat_sel == c.key %}on{% endif %}" href="/documents?category={{ c.key }}{% if q %}&q={{ q|urlq }}{% endif %}">{{ c.label }}</a>
+      {% endfor %}
+    </div>
+  </div>
+  <div class="issue-meta-line">{% if expired_count > 0 %}<span class="issue-late">{{ expired_count }} expired</span> · {% endif %}{% if soon_count > 0 %}<span class="issue-soon">{{ soon_count }} expiring within 60 days</span> · {% endif %}{{ docs|length }} document{% if docs|length != 1 %}s{% endif %}{% if q %} matching “{{ q }}”{% endif %}</div>
+
+  <div class="panel action-panel">
+    {% for doc in docs %}
+    <div class="action-item">
+      <div class="action-head">
+        <span class="issue-prio-dot {% if doc.expiry_state == 'expired' %}p-urgent{% elif doc.expiry_state == 'soon' %}p-high{% else %}p-normal{% endif %}"></span>
+        <div class="action-main">
+          <div class="action-title">{{ doc.title }}</div>
+          <div class="action-meta">
+            <span class="iss-tag">{{ doc.category_label }}</span>
+            {% if doc.party %}<span>{{ doc.party }}</span>{% endif %}
+            {% if doc.reference %}<span>Ref: {{ doc.reference }}</span>{% endif %}
+            {% if doc.doc_date_text %}<span>Dated {{ doc.doc_date_text }}</span>{% endif %}
+            {% if doc.has_file %}<span>{{ doc.filename }} · {{ doc.size_text }}</span>{% endif %}
+          </div>
+          {% if doc.notes %}<div class="action-detail">{{ doc.notes }}</div>{% endif %}
+          {% if doc.expiry_state == 'expired' %}<div class="issue-late" style="margin-top:4px">Expiry {{ doc.expiry_text }} — {{ doc.expiry_label }}</div>
+          {% elif doc.expiry_state == 'soon' %}<div class="issue-soon" style="margin-top:4px">Expiry {{ doc.expiry_text }} — {{ doc.expiry_label }}</div>
+          {% elif doc.expiry_text %}<div class="action-meta"><span>Expires {{ doc.expiry_text }}</span></div>{% endif %}
+        </div>
+        <div class="action-side">
+          {% if doc.has_file %}<a class="btn small ok" href="/documents/{{ doc.id }}/file" target="_blank" rel="noopener">Open</a>{% endif %}
+        </div>
+      </div>
+      <details class="row-edit">
+        <summary>Edit</summary>
+        <form method="post" action="/documents/{{ doc.id }}/edit" class="ws-form compact">
+          <input type="hidden" name="back" value="/documents">
+          <label>Title</label>
+          <input type="text" name="title" value="{{ doc.title }}" required maxlength="240">
+          <div class="form-grid grid-3">
+            <div>
+              <label>Category</label>
+              <select name="category">
+                {% for c in categories %}<option value="{{ c.key }}" {% if c.key == doc.category %}selected{% endif %}>{{ c.label }}</option>{% endfor %}
+              </select>
+            </div>
+            <div><label>Party / issuer</label><input type="text" name="party" value="{{ doc.party }}" maxlength="160"></div>
+            <div><label>Reference</label><input type="text" name="reference" value="{{ doc.reference }}" maxlength="160"></div>
+            <div><label>Document date</label><input type="date" name="doc_date" value="{{ doc.doc_date_input }}"></div>
+            <div><label>Expiry / renewal date</label><input type="date" name="expiry_date" value="{{ doc.expiry_input }}"></div>
+          </div>
+          <label>Notes</label>
+          <textarea name="notes" rows="2">{{ doc.notes }}</textarea>
+          <div class="form-actions"><button type="submit" class="btn small ok">Save</button></div>
+        </form>
+        {% if user_is_admin %}
+        <form method="post" action="/documents/{{ doc.id }}/delete" data-confirm="Delete this document and its file permanently?" class="del-form">
+          <input type="hidden" name="back" value="/documents">
+          <button type="submit" class="btn small danger">Delete document</button>
+        </form>
+        {% endif %}
+      </details>
+    </div>
+    {% endfor %}
+    {% if docs|length == 0 %}<div class="empty">No documents stored yet. Add contracts, insurance, by-laws, COB filings and handover records here.</div>{% endif %}
+  </div>
+</div>
+{% endblock %}

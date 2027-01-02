@@ -1783,7 +1783,7 @@ async fn shell_ctx(app: &App, user: &AuthUser, active: &str) -> serde_json::Valu
     let issue_overdue: i64 = ic.as_ref().map(|r| r.get("late_c")).unwrap_or(0);
     let search_action = if active.starts_with("issue") { "/issues" } else { "/" };
     let search_placeholder = if active.starts_with("issue") { "Search issues…" } else { "Search emails…" };
-    let hide_search = matches!(active, "home" | "meetings" | "actions" | "compliance");
+    let hide_search = matches!(active, "home" | "meetings" | "actions" | "compliance" | "documents" | "contractors" | "letters");
     let wc = sqlx::query("SELECT (SELECT COUNT(*) FROM actions WHERE status IN ('open','in_progress')) AS actions_c, (SELECT COUNT(*) FROM compliance_items WHERE status='pending' AND due_date < ?) AS comp_late_c")
         .bind(&today_s)
         .fetch_optional(&app.db)
@@ -4862,8 +4862,29 @@ async fn home_dashboard(State(app): State<App>, user: AuthUser) -> Response {
     .unwrap_or_default();
     let urgent_issues: Vec<IssueCardView> = irows.iter().map(|r| issue_card_from_row(r, today)).collect();
 
+    // documents expiring within 60 days or already expired
+    let d_rows = sqlx::query(
+        "SELECT id, title, category, party, reference, doc_date, expiry_date, notes, filename, content_type, size_bytes, uploaded_by_name, created_at FROM documents WHERE expiry_date IS NOT NULL AND expiry_date <= ? ORDER BY expiry_date ASC LIMIT 5",
+    )
+    .bind(today + chrono::Duration::days(60))
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let expiring_docs: Vec<DocumentView> = d_rows.iter().map(|r| document_from_row(r, today)).collect();
+    // contractors with contract or insurance expiring within 60 days / expired
+    let ct_rows = sqlx::query(
+        "SELECT id, name, trade, contact_person, phone, email, contract_start, contract_end, fee, insurance_expiry, scope, notes, active, created_at FROM contractors WHERE active = 1 AND ((contract_end IS NOT NULL AND contract_end <= ?) OR (insurance_expiry IS NOT NULL AND insurance_expiry <= ?)) ORDER BY (contract_end IS NULL), contract_end ASC LIMIT 5",
+    )
+    .bind(today + chrono::Duration::days(60))
+    .bind(today + chrono::Duration::days(60))
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let expiring_contractors: Vec<ContractorView> = ct_rows.iter().map(|r| contractor_from_row(r, today)).collect();
     let extra = context! {
         today_long => fmt_date_long(today),
+        expiring_docs => expiring_docs,
+        expiring_contractors => expiring_contractors,
         upcoming_meetings => upcoming,
         next_meeting => next_meeting,
         past_meetings => past_meetings,
@@ -5471,6 +5492,716 @@ async fn compliance_delete(State(app): State<App>, user: AuthUser, Path(id): Pat
         .await;
     notify(&app, "workspace");
     Redirect::to(&clean_back(f.back, "/compliance")).into_response()
+}
+
+
+// ---------------- JMB Workspace Phase 2: documents, contractors, letters ----------------
+
+const DOC_CATEGORIES: &[(&str, &str)] = &[
+    ("contract", "Contract"),
+    ("insurance", "Insurance"),
+    ("by_laws", "By-laws"),
+    ("cob", "COB / statutory"),
+    ("meeting", "Meeting record"),
+    ("finance", "Finance"),
+    ("handover", "Handover"),
+    ("plan", "Plan / drawing"),
+    ("correspondence", "Correspondence"),
+    ("other", "Other"),
+];
+
+fn doc_cat_label(c: &str) -> &'static str {
+    DOC_CATEGORIES.iter().find(|(k, _)| *k == c).map(|(_, l)| *l).unwrap_or("Other")
+}
+
+fn valid_doc_cat(c: &str) -> bool {
+    DOC_CATEGORIES.iter().any(|(k, _)| *k == c)
+}
+
+/// Document uploads: PDF, common office docs and images (no SVG/HTML/JS).
+fn safe_doc_content_type(declared: &str, filename: &str) -> Option<String> {
+    let ct = declared.split(';').next().unwrap_or("").trim().to_lowercase();
+    let lower = filename.to_lowercase();
+    if lower.ends_with(".svg") || ct.contains("svg") || ct.contains("html") || lower.ends_with(".html") || lower.ends_with(".htm") {
+        return None;
+    }
+    if let Some(img) = safe_issue_content_type(&ct, filename) {
+        return Some(img);
+    }
+    if ct == "application/pdf" || lower.ends_with(".pdf") {
+        return Some("application/pdf".to_string());
+    }
+    let office = if ct == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || lower.ends_with(".docx") {
+        Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    } else if ct == "application/msword" || lower.ends_with(".doc") {
+        Some("application/msword")
+    } else if ct == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || lower.ends_with(".xlsx") {
+        Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    } else if ct == "application/vnd.ms-excel" || lower.ends_with(".xls") {
+        Some("application/vnd.ms-excel")
+    } else if ct == "text/plain" || lower.ends_with(".txt") {
+        Some("text/plain")
+    } else if ct == "application/zip" || lower.ends_with(".zip") {
+        Some("application/zip")
+    } else {
+        None
+    };
+    office.map(|x| x.to_string())
+}
+
+#[derive(Serialize, Clone)]
+struct DocumentView {
+    id: i64,
+    title: String,
+    category: String,
+    category_label: String,
+    party: String,
+    reference: String,
+    doc_date_text: String,
+    doc_date_input: String,
+    expiry_text: String,
+    expiry_input: String,
+    expiry_state: String,
+    expiry_label: String,
+    notes: String,
+    has_file: bool,
+    filename: String,
+    size_text: String,
+    is_image: bool,
+    uploaded_by: String,
+    created_text: String,
+}
+
+fn document_from_row(r: &sqlx::mysql::MySqlRow, today: chrono::NaiveDate) -> DocumentView {
+    let category: String = r.get("category");
+    let doc_date: Option<chrono::NaiveDate> = r.get("doc_date");
+    let expiry: Option<chrono::NaiveDate> = r.get("expiry_date");
+    let filename: Option<String> = r.get("filename");
+    let content_type: Option<String> = r.get("content_type");
+    let created: NaiveDateTime = r.get("created_at");
+    let mut expiry_state = "none".to_string();
+    let mut expiry_label = String::new();
+    if let Some(d) = expiry {
+        let _ = d;
+    }
+    if let Some(e) = expiry {
+        if e < today {
+            expiry_state = "expired".to_string();
+            expiry_label = format!("Expired {} day{} ago", (today - e).num_days(), if (today - e).num_days() == 1 { "" } else { "s" });
+        } else {
+            let n = (e - today).num_days();
+            if n <= 60 {
+                expiry_state = "soon".to_string();
+                expiry_label = if n == 0 { "Expires today".to_string() } else { format!("Expires in {n} days") };
+            }
+        }
+    }
+    let has_file = filename.is_some();
+    let size_bytes: Option<i64> = r.get("size_bytes");
+    DocumentView {
+        id: r.get("id"),
+        title: r.get("title"),
+        category_label: doc_cat_label(&category).to_string(),
+        category,
+        party: r.get::<Option<String>, _>("party").unwrap_or_default(),
+        reference: r.get::<Option<String>, _>("reference").unwrap_or_default(),
+        doc_date_text: doc_date.map(fmt_date_long).unwrap_or_default(),
+        doc_date_input: doc_date.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+        expiry_text: expiry.map(fmt_date_long).unwrap_or_default(),
+        expiry_input: expiry.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+        expiry_state,
+        expiry_label,
+        notes: r.get::<Option<String>, _>("notes").unwrap_or_default(),
+        has_file,
+        filename: filename.unwrap_or_default(),
+        size_text: size_bytes.map(fmt_size).unwrap_or_default(),
+        is_image: content_type.unwrap_or_default().starts_with("image/"),
+        uploaded_by: r.get::<Option<String>, _>("uploaded_by_name").unwrap_or_default(),
+        created_text: myt(created).format("%d %b %Y").to_string(),
+    }
+}
+
+#[derive(Deserialize)]
+struct DocListQuery {
+    category: Option<String>,
+    q: Option<String>,
+    err: Option<String>,
+}
+
+async fn documents_list(
+    State(app): State<App>,
+    user: AuthUser,
+    Query(q): Query<DocListQuery>,
+) -> Response {
+    let today = today_myt();
+    let cat = q.category.unwrap_or_else(|| "all".into());
+    let qtext = q.q.unwrap_or_default().trim().to_string();
+    let mut qb = sqlx::QueryBuilder::<sqlx::MySql>::new(
+        "SELECT id, title, category, party, reference, doc_date, expiry_date, notes, filename, content_type, size_bytes, uploaded_by_name, created_at FROM documents WHERE 1 = 1",
+    );
+    if valid_doc_cat(&cat) {
+        qb.push(" AND category = ").push_bind(cat.clone());
+    }
+    if !qtext.is_empty() {
+        let like = format!("%{qtext}%");
+        qb.push(" AND (title LIKE ").push_bind(like.clone())
+            .push(" OR party LIKE ").push_bind(like.clone())
+            .push(" OR reference LIKE ").push_bind(like.clone())
+            .push(" OR notes LIKE ").push_bind(like.clone())
+            .push(")");
+    }
+    qb.push(" ORDER BY (expiry_date IS NULL), expiry_date ASC, created_at DESC LIMIT 300");
+    let rows = qb.build().fetch_all(&app.db).await.unwrap_or_default();
+    let docs: Vec<DocumentView> = rows.iter().map(|r| document_from_row(r, today)).collect();
+    let expired = docs.iter().filter(|d| d.expiry_state == "expired").count();
+    let soon = docs.iter().filter(|d| d.expiry_state == "soon").count();
+    let extra = context! {
+        docs => docs,
+        cat_sel => cat,
+        q => qtext,
+        err => q.err.unwrap_or_default(),
+        total_count => 0,
+        expired_count => expired,
+        soon_count => soon,
+        categories => DOC_CATEGORIES.iter().map(|(k,l)| serde_json::json!({"key": k, "label": l})).collect::<Vec<_>>(),
+        user_name => user.name,
+        user_is_admin => user.is_admin,
+    };
+    render(&app, "documents.html", page_ctx(&app, &user, "documents", extra).await)
+}
+
+async fn document_create(
+    State(app): State<App>,
+    user: AuthUser,
+    mut mp: Multipart,
+) -> Response {
+    let mut title = String::new();
+    let mut category = String::from("other");
+    let mut party = String::new();
+    let mut reference = String::new();
+    let mut doc_date_s = String::new();
+    let mut expiry_s = String::new();
+    let mut notes = String::new();
+    let mut file: Option<UploadFile> = None;
+    let mut bad_file = false;
+    while let Ok(Some(field)) = mp.next_field().await {
+        let name = field.name().unwrap_or("").to_string();
+        if let Some(fname) = field.file_name().map(|x| x.to_string()) {
+            if fname.trim().is_empty() {
+                continue;
+            }
+            let ct = field.content_type().unwrap_or("").to_string();
+            let data = match field.bytes().await {
+                Ok(b) => b.to_vec(),
+                Err(_) => continue,
+            };
+            if data.is_empty() {
+                continue;
+            }
+            let Some(safe_ct) = safe_doc_content_type(&ct, &fname) else {
+                bad_file = true;
+                continue;
+            };
+            if data.len() > MAX_ATTACHMENT_BYTES {
+                bad_file = true;
+                continue;
+            }
+            file = Some(UploadFile { filename: clean_filename(&fname), content_type: safe_ct, data });
+        } else {
+            let val = field.text().await.unwrap_or_default();
+            match name.as_str() {
+                "title" => title = val.trim().to_string(),
+                "category" => category = val.trim().to_string(),
+                "party" => party = val.trim().to_string(),
+                "reference" => reference = val.trim().to_string(),
+                "doc_date" => doc_date_s = val.trim().to_string(),
+                "expiry_date" => expiry_s = val.trim().to_string(),
+                "notes" => notes = val.trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+    if title.is_empty() {
+        return Redirect::to("/documents?err=title").into_response();
+    }
+    if bad_file {
+        return Redirect::to("/documents?err=file").into_response();
+    }
+    let category = if valid_doc_cat(&category) { category } else { "other".to_string() };
+    let doc_date = parse_day(&doc_date_s);
+    let expiry_date = parse_day(&expiry_s);
+    let now = now_utc();
+    let fname = file.as_ref().map(|f| f.filename.as_str());
+    let fct = file.as_ref().map(|f| f.content_type.as_str());
+    let fsize = file.as_ref().map(|f| f.data.len() as i64);
+    let fdata = file.as_ref().map(|f| f.data.as_slice());
+    let res = sqlx::query(
+        "INSERT INTO documents (title, category, party, reference, doc_date, expiry_date, notes, filename, content_type, size_bytes, data, uploaded_by_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(if title.len() > 240 { &title[..240] } else { &title })
+    .bind(&category)
+    .bind(&party)
+    .bind(&reference)
+    .bind(doc_date)
+    .bind(expiry_date)
+    .bind(&notes)
+    .bind(fname)
+    .bind(fct)
+    .bind(fsize)
+    .bind(fdata)
+    .bind(&user.name)
+    .bind(now)
+    .bind(now)
+    .execute(&app.db)
+    .await;
+    match res {
+        Ok(_) => {
+            notify(&app, "workspace");
+            Redirect::to("/documents").into_response()
+        }
+        Err(e) => {
+            eprintln!("document create: {e:#}");
+            Redirect::to("/documents?err=save").into_response()
+        }
+    }
+}
+
+async fn document_file(State(app): State<App>, _user: AuthUser, Path(id): Path<i64>) -> Response {
+    let row = sqlx::query("SELECT filename, content_type, data FROM documents WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        return (StatusCode::NOT_FOUND, "Document not found").into_response();
+    };
+    let filename: Option<String> = row.get("filename");
+    let ct: Option<String> = row.get("content_type");
+    let data: Option<Vec<u8>> = row.get("data");
+    let (Some(filename), Some(data)) = (filename, data) else {
+        return (StatusCode::NOT_FOUND, "No file attached").into_response();
+    };
+    let ct = ct.unwrap_or_else(|| "application/octet-stream".into());
+    let inline = ct.starts_with("image/") || ct == "application/pdf";
+    let disp = format!("{}; filename=\"{}\"", if inline { "inline" } else { "attachment" }, clean_filename(&filename));
+    (
+        [
+            (header::CONTENT_TYPE, ct),
+            (header::CONTENT_DISPOSITION, disp),
+            (header::CACHE_CONTROL, "private, max-age=300".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        data,
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct DocEditForm {
+    title: String,
+    category: String,
+    party: Option<String>,
+    reference: Option<String>,
+    doc_date: Option<String>,
+    expiry_date: Option<String>,
+    notes: Option<String>,
+    back: Option<String>,
+}
+
+async fn document_edit(State(app): State<App>, _user: AuthUser, Path(id): Path<i64>, Form(f): Form<DocEditForm>) -> Response {
+    let back = clean_back(f.back, "/documents");
+    let title = f.title.trim().to_string();
+    if title.is_empty() {
+        return Redirect::to(&back).into_response();
+    }
+    let category = if valid_doc_cat(f.category.trim()) { f.category.trim().to_string() } else { "other".into() };
+    let _ = sqlx::query(
+        "UPDATE documents SET title = ?, category = ?, party = ?, reference = ?, doc_date = ?, expiry_date = ?, notes = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(if title.len() > 240 { &title[..240] } else { &title })
+    .bind(&category)
+    .bind(f.party.unwrap_or_default().trim().to_string())
+    .bind(f.reference.unwrap_or_default().trim().to_string())
+    .bind(parse_day(f.doc_date.as_deref().unwrap_or("")))
+    .bind(parse_day(f.expiry_date.as_deref().unwrap_or("")))
+    .bind(f.notes.unwrap_or_default().trim().to_string())
+    .bind(now_utc())
+    .bind(id)
+    .execute(&app.db)
+    .await;
+    notify(&app, "workspace");
+    Redirect::to(&back).into_response()
+}
+
+async fn document_delete(State(app): State<App>, user: AuthUser, Path(id): Path<i64>, Form(f): Form<SimpleStatusForm>) -> Response {
+    if !user.is_admin {
+        return (StatusCode::FORBIDDEN, "Only the admin can delete documents.").into_response();
+    }
+    let _ = sqlx::query("DELETE FROM documents WHERE id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    notify(&app, "workspace");
+    Redirect::to(&clean_back(f.back, "/documents")).into_response()
+}
+
+// ---------- Contractors ----------
+#[derive(Serialize, Clone)]
+struct ContractorView {
+    id: i64,
+    name: String,
+    trade: String,
+    contact_person: String,
+    phone: String,
+    email: String,
+    start_input: String,
+    end_input: String,
+    start_text: String,
+    end_text: String,
+    fee: String,
+    insurance_input: String,
+    insurance_text: String,
+    insurance_state: String,
+    insurance_label: String,
+    end_state: String,
+    end_label: String,
+    over_12_months: bool,
+    scope: String,
+    notes: String,
+    active: bool,
+    created_text: String,
+}
+
+fn contractor_from_row(r: &sqlx::mysql::MySqlRow, today: chrono::NaiveDate) -> ContractorView {
+    let start: Option<chrono::NaiveDate> = r.get("contract_start");
+    let end: Option<chrono::NaiveDate> = r.get("contract_end");
+    let ins: Option<chrono::NaiveDate> = r.get("insurance_expiry");
+    let created: NaiveDateTime = r.get("created_at");
+    let active: i8 = r.get("active");
+    let over_12 = match (start, end) {
+        (Some(a), Some(b)) => (b - a).num_days() > 365,
+        _ => false,
+    };
+    let mut end_state = "none".to_string();
+    let mut end_label = String::new();
+    if let Some(e) = end {
+        if active != 0 {
+            let (late, txt) = active_due_text(e, today);
+            if late {
+                end_state = "expired".to_string();
+            } else if (e - today).num_days() <= 60 {
+                end_state = "soon".to_string();
+            }
+            end_label = txt;
+        }
+    }
+    let mut insurance_state = "none".to_string();
+    let mut insurance_label = String::new();
+    if let Some(e) = ins {
+        let (late, txt) = active_due_text(e, today);
+        if late {
+            insurance_state = "expired".to_string();
+            insurance_label = txt;
+        } else if (e - today).num_days() <= 60 {
+            insurance_state = "soon".to_string();
+            insurance_label = txt;
+        }
+    }
+    ContractorView {
+        id: r.get("id"),
+        name: r.get("name"),
+        trade: r.get::<Option<String>, _>("trade").unwrap_or_default(),
+        contact_person: r.get::<Option<String>, _>("contact_person").unwrap_or_default(),
+        phone: r.get::<Option<String>, _>("phone").unwrap_or_default(),
+        email: r.get::<Option<String>, _>("email").unwrap_or_default(),
+        start_input: start.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+        end_input: end.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+        start_text: start.map(fmt_date_long).unwrap_or_default(),
+        end_text: end.map(fmt_date_long).unwrap_or_default(),
+        fee: r.get::<Option<String>, _>("fee").unwrap_or_default(),
+        insurance_input: ins.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+        insurance_text: ins.map(fmt_date_long).unwrap_or_default(),
+        insurance_state,
+        insurance_label,
+        end_state,
+        end_label,
+        over_12_months: over_12,
+        scope: r.get::<Option<String>, _>("scope").unwrap_or_default(),
+        notes: r.get::<Option<String>, _>("notes").unwrap_or_default(),
+        active: active != 0,
+        created_text: myt(created).format("%d %b %Y").to_string(),
+    }
+}
+
+async fn contractors_list(State(app): State<App>, user: AuthUser) -> Response {
+    let today = today_myt();
+    let rows = sqlx::query(
+        "SELECT id, name, trade, contact_person, phone, email, contract_start, contract_end, fee, insurance_expiry, scope, notes, active, created_at FROM contractors ORDER BY active DESC, (contract_end IS NULL), contract_end ASC, name ASC LIMIT 300",
+    )
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let items: Vec<ContractorView> = rows.iter().map(|r| contractor_from_row(r, today)).collect();
+    let active_count = items.iter().filter(|c| c.active).count();
+    let expiring = items.iter().filter(|c| c.active && (c.end_state == "soon" || c.end_state == "expired" || c.insurance_state == "soon" || c.insurance_state == "expired")).count();
+    let extra = context! {
+        contractors => items,
+        active_count => active_count,
+        expiring_count => expiring,
+        total_count => 0,
+        user_name => user.name,
+        user_is_admin => user.is_admin,
+    };
+    render(&app, "contractors.html", page_ctx(&app, &user, "contractors", extra).await)
+}
+
+#[derive(Deserialize)]
+struct ContractorForm {
+    name: String,
+    trade: Option<String>,
+    contact_person: Option<String>,
+    phone: Option<String>,
+    email: Option<String>,
+    contract_start: Option<String>,
+    contract_end: Option<String>,
+    fee: Option<String>,
+    insurance_expiry: Option<String>,
+    scope: Option<String>,
+    notes: Option<String>,
+    active: Option<String>,
+    back: Option<String>,
+}
+
+async fn contractor_create(State(app): State<App>, _user: AuthUser, Form(f): Form<ContractorForm>) -> Response {
+    let name = f.name.trim().to_string();
+    if name.is_empty() {
+        return Redirect::to("/contractors").into_response();
+    }
+    let now = now_utc();
+    let _ = sqlx::query(
+        "INSERT INTO contractors (name, trade, contact_person, phone, email, contract_start, contract_end, fee, insurance_expiry, scope, notes, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+    )
+    .bind(if name.len() > 150 { &name[..150] } else { &name })
+    .bind(f.trade.unwrap_or_default().trim().to_string())
+    .bind(f.contact_person.unwrap_or_default().trim().to_string())
+    .bind(f.phone.unwrap_or_default().trim().to_string())
+    .bind(f.email.unwrap_or_default().trim().to_string())
+    .bind(parse_day(f.contract_start.as_deref().unwrap_or("")))
+    .bind(parse_day(f.contract_end.as_deref().unwrap_or("")))
+    .bind(f.fee.unwrap_or_default().trim().to_string())
+    .bind(parse_day(f.insurance_expiry.as_deref().unwrap_or("")))
+    .bind(f.scope.unwrap_or_default().trim().to_string())
+    .bind(f.notes.unwrap_or_default().trim().to_string())
+    .bind(now)
+    .bind(now)
+    .execute(&app.db)
+    .await;
+    notify(&app, "workspace");
+    Redirect::to("/contractors").into_response()
+}
+
+async fn contractor_edit(State(app): State<App>, _user: AuthUser, Path(id): Path<i64>, Form(f): Form<ContractorForm>) -> Response {
+    let back = clean_back(f.back, "/contractors");
+    let name = f.name.trim().to_string();
+    if name.is_empty() {
+        return Redirect::to(&back).into_response();
+    }
+    let active: i8 = if f.active.as_deref() == Some("1") || f.active.as_deref() == Some("on") { 1 } else { 0 };
+    let _ = sqlx::query(
+        "UPDATE contractors SET name = ?, trade = ?, contact_person = ?, phone = ?, email = ?, contract_start = ?, contract_end = ?, fee = ?, insurance_expiry = ?, scope = ?, notes = ?, active = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(if name.len() > 150 { &name[..150] } else { &name })
+    .bind(f.trade.unwrap_or_default().trim().to_string())
+    .bind(f.contact_person.unwrap_or_default().trim().to_string())
+    .bind(f.phone.unwrap_or_default().trim().to_string())
+    .bind(f.email.unwrap_or_default().trim().to_string())
+    .bind(parse_day(f.contract_start.as_deref().unwrap_or("")))
+    .bind(parse_day(f.contract_end.as_deref().unwrap_or("")))
+    .bind(f.fee.unwrap_or_default().trim().to_string())
+    .bind(parse_day(f.insurance_expiry.as_deref().unwrap_or("")))
+    .bind(f.scope.unwrap_or_default().trim().to_string())
+    .bind(f.notes.unwrap_or_default().trim().to_string())
+    .bind(active)
+    .bind(now_utc())
+    .bind(id)
+    .execute(&app.db)
+    .await;
+    notify(&app, "workspace");
+    Redirect::to(&back).into_response()
+}
+
+async fn contractor_delete(State(app): State<App>, user: AuthUser, Path(id): Path<i64>, Form(f): Form<SimpleStatusForm>) -> Response {
+    if !user.is_admin {
+        return (StatusCode::FORBIDDEN, "Only the admin can delete contractors.").into_response();
+    }
+    let _ = sqlx::query("DELETE FROM contractors WHERE id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    notify(&app, "workspace");
+    Redirect::to(&clean_back(f.back, "/contractors")).into_response()
+}
+
+// ---------- Letters & notices ----------
+fn fmt_date_bm(d: chrono::NaiveDate) -> String {
+    const MONTHS_BM: [&str; 12] = [
+        "Januari", "Februari", "Mac", "April", "Mei", "Jun", "Julai", "Ogos", "September", "Oktober", "November", "Disember",
+    ];
+    format!("{} {} {}", d.day(), MONTHS_BM[(d.month0() as usize).min(11)], d.year())
+}
+
+async fn letters_get(State(app): State<App>, user: AuthUser) -> Response {
+    let today = today_myt();
+    let extra = context! {
+        today_input => today.format("%Y-%m-%d").to_string(),
+        today_text => fmt_date_bm(today),
+        user_name => user.name,
+    };
+    render(&app, "letters.html", page_ctx(&app, &user, "letters", extra).await)
+}
+
+#[derive(Deserialize)]
+struct LetterForm {
+    kind: String,
+    ref_no: Option<String>,
+    letter_date: Option<String>,
+    recipient_name: Option<String>,
+    unit_no: Option<String>,
+    meeting_date: Option<String>,
+    meeting_time: Option<String>,
+    venue: Option<String>,
+    agenda: Option<String>,
+    amount: Option<String>,
+    period: Option<String>,
+    due_date: Option<String>,
+    bylaw_no: Option<String>,
+    breach: Option<String>,
+    subject: Option<String>,
+    body: Option<String>,
+}
+
+async fn letters_preview(State(app): State<App>, user: AuthUser, Form(f): Form<LetterForm>) -> Response {
+    let kind = f.kind.trim().to_string();
+    let today = today_myt();
+    let letter_date = parse_day(f.letter_date.as_deref().unwrap_or("")).unwrap_or(today);
+    let ref_no = f.ref_no.unwrap_or_default().trim().to_string();
+    let recipient = f.recipient_name.unwrap_or_default().trim().to_string();
+    let unit = f.unit_no.unwrap_or_default().trim().to_string();
+    let venue = f.venue.unwrap_or_default().trim().to_string();
+    let time = f.meeting_time.unwrap_or_default().trim().to_string();
+    let meeting_date = parse_day(f.meeting_date.as_deref().unwrap_or(""));
+    let due_date = parse_day(f.due_date.as_deref().unwrap_or(""));
+    let agenda_lines: Vec<String> = f
+        .agenda
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut title = String::new();
+    let mut subject = String::new();
+    let mut paragraphs: Vec<String> = Vec::new();
+    match kind.as_str() {
+        "agm" | "egm" | "committee" => {
+            let (lbl, notice_days, quorum_note) = match kind.as_str() {
+                "agm" => ("NOTIS MESYUARAT AGUNG TAHUNAN", 14, "Minit Mesyuarat Agung yang lepas dan akaun teraudit disertakan bersama notis ini."),
+                "egm" => ("NOTIS MESYUARAT AGUNG LUAR BIASA", 14, "Mesyuarat ini diadakan atas permintaan pemilik petak."),
+                _ => ("NOTIS MESYUARAT JAWATANKUASA PENGURUSAN", 7, "Notis ini juga ditampalkan di papan notis mengikut jadual kedua Akta Pengurusan Strata 2013."),
+            };
+            title = lbl.to_string();
+            subject = f.subject.unwrap_or_default().trim().to_string();
+            let mdate = meeting_date.map(fmt_date_bm).unwrap_or_else(|| "[tarikh]".to_string());
+            paragraphs.push(format!("Adalah dimaklumkan bahawa {} akan diadakan seperti berikut:", lbl.to_lowercase()));
+            paragraphs.push(format!("Tarikh: {}\nMasa: {}\nTempat: {}", mdate, if time.is_empty() { "[masa]" } else { &time }, if venue.is_empty() { "[tempat]" } else { &venue }));
+            if !agenda_lines.is_empty() {
+                let mut ag = String::from("Agenda:\n");
+                for (i, l) in agenda_lines.iter().enumerate() {
+                    let first = l.chars().next().unwrap_or(' ');
+                    let already_numbered = first.is_ascii_digit()
+                        && (l.contains(". ") || l.starts_with(") "))
+                        || l.starts_with("- ")
+                        || l.starts_with("• ");
+                    if already_numbered {
+                        ag.push_str(&format!("{}\n", l));
+                    } else {
+                        ag.push_str(&format!("{}. {}\n", i + 1, l));
+                    }
+                }
+                paragraphs.push(ag.trim_end().to_string());
+            }
+            paragraphs.push(quorum_note.to_string());
+            paragraphs.push(format!(
+                "Notis ini dikeluarkan sekurang-kurangnya {} hari sebelum mesyuarat. Kehadiran tuan/puan amat diharapkan.",
+                notice_days
+            ));
+        }
+        "arrears" => {
+            title = "SURAT PERINGATAN TUNGGAKAN CHARGES".to_string();
+            subject = "Tunggakan Charges / Sinking Fund".to_string();
+            let amt = f.amount.unwrap_or_default().trim().to_string();
+            let period = f.period.unwrap_or_default().trim().to_string();
+            paragraphs.push(format!(
+                "Berdasarkan rekod akaun JMB, tuan/puan bagi petak {} mempunyai tunggakan Charges/Sinking Fund berjumlah RM{} bagi tempoh {}.",
+                if unit.is_empty() { "[no. petak]" } else { &unit },
+                if amt.is_empty() { "[jumlah]" } else { &amt },
+                if period.is_empty() { "[tempoh]" } else { &period }
+            ));
+            paragraphs.push(format!(
+                "Tuan/puan diminta menjelaskan tunggakan tersebut dalam tempoh 14 hari dari tarikh surat ini, iaitu selewat-lewatnya pada {}. Pembayaran boleh dibuat di pejabat pengurusan atau melalui kaedah pembayaran yang ditetapkan JMB.",
+                due_date.map(fmt_date_bm).unwrap_or_else(|| "[tarikh akhir]".to_string())
+            ));
+            paragraphs.push("Seksyen 25(5) Akta Pengurusan Strata 2013 memperuntukkan bahawa Charges hendaklah dibayar dalam tempoh empat belas hari dari tarikh notis. Kegagalan berbuat demikian boleh menyebabkan interest dikenakan tidak melebihi 10% setahun dan tindakan undang-undang/tribunal diambil untuk menuntut tunggakan.".to_string());
+            paragraphs.push("Jika tuan/puan telah membuat pembayaran, sila abaikan surat ini dan kemukakan bukti bayaran kepada pejabat pengurusan.".to_string());
+        }
+        "bylaw" => {
+            title = "NOTIS PENGUATKUASAAN BY-LAWS".to_string();
+            subject = "Pelanggaran By-laws JMB".to_string();
+            let bn = f.bylaw_no.unwrap_or_default().trim().to_string();
+            let breach = f.breach.unwrap_or_default().trim().to_string();
+            paragraphs.push(format!(
+                "Adalah dimaklumkan bahawa terdapat pelanggaran {} oleh pemilik/penduduk petak {}.",
+                if bn.is_empty() { "by-laws JMB".to_string() } else { format!("By-law {}", bn) },
+                if unit.is_empty() { "[no. petak]" } else { &unit }
+            ));
+            if !breach.is_empty() {
+                paragraphs.push(format!("Perincian pelanggaran:\n{}", breach));
+            }
+            paragraphs.push("Tuan/puan diminta mengambil tindakan pembetulan serta-merta dan memastikan pelanggaran ini tidak berulang.".to_string());
+            paragraphs.push("Di bawah seksyen 32 Akta Pengurusan Strata 2013, JMB boleh mengenakan denda tidak melebihi RM200 bagi setiap pelanggaran by-laws yang berterusan, di samping tindakan lain yang dibenarkan oleh undang-undang.".to_string());
+        }
+        _ => {
+            title = "MAKLUMAN KEPADA PENDUDUK".to_string();
+            subject = f.subject.unwrap_or_default().trim().to_string();
+            let b = f.body.unwrap_or_default().trim().to_string();
+            for para in b.split("\n\n") {
+                let p = para.trim();
+                if !p.is_empty() {
+                    paragraphs.push(p.to_string());
+                }
+            }
+        }
+    }
+    if paragraphs.is_empty() {
+        paragraphs.push("[Sila isi kandungan surat]".to_string());
+    }
+    let salutation = if recipient.is_empty() {
+        "Kepada Tuan/Puan".to_string()
+    } else {
+        format!("Kepada {}", recipient)
+    };
+    let extra = context! {
+        letter_title => title,
+        subject => subject,
+        ref_no => ref_no,
+        letter_date_text => fmt_date_bm(letter_date),
+        salutation => salutation,
+        unit_no => unit,
+        paragraphs => paragraphs,
+        signer_name => user.name,
+        kind => kind,
+    };
+    render(&app, "letter_preview.html", page_ctx(&app, &user, "letters", extra).await)
 }
 
 async fn static_css() -> Response {
@@ -7447,6 +8178,44 @@ async fn run_migrations(db: &MySqlPool) -> anyhow::Result<()> {
             KEY idx_compliance_due (due_date),
             KEY idx_compliance_status (status)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS documents (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            title VARCHAR(255) NOT NULL,
+            category ENUM('contract','insurance','by_laws','cob','meeting','finance','handover','plan','correspondence','other') NOT NULL DEFAULT 'other',
+            party VARCHAR(160) NULL,
+            reference VARCHAR(160) NULL,
+            doc_date DATE NULL,
+            expiry_date DATE NULL,
+            notes TEXT NULL,
+            filename VARCHAR(255) NULL,
+            content_type VARCHAR(120) NULL,
+            size_bytes BIGINT NULL,
+            data LONGBLOB NULL,
+            uploaded_by_name VARCHAR(120) NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL,
+            KEY idx_documents_category (category),
+            KEY idx_documents_expiry (expiry_date)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS contractors (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            name VARCHAR(160) NOT NULL,
+            trade VARCHAR(80) NULL,
+            contact_person VARCHAR(120) NULL,
+            phone VARCHAR(60) NULL,
+            email VARCHAR(160) NULL,
+            contract_start DATE NULL,
+            contract_end DATE NULL,
+            fee VARCHAR(80) NULL,
+            insurance_expiry DATE NULL,
+            scope TEXT NULL,
+            notes TEXT NULL,
+            active TINYINT(1) NOT NULL DEFAULT 1,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL,
+            KEY idx_contractors_active (active),
+            KEY idx_contractors_end (contract_end)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
     ];
     for s in stmts {
         sqlx::query(s).execute(db).await?;
@@ -7587,6 +8356,10 @@ fn build_templates() -> Environment<'static> {
         ("meeting.html", include_str!("../templates/meeting.html")),
         ("actions.html", include_str!("../templates/actions.html")),
         ("compliance.html", include_str!("../templates/compliance.html")),
+        ("documents.html", include_str!("../templates/documents.html")),
+        ("contractors.html", include_str!("../templates/contractors.html")),
+        ("letters.html", include_str!("../templates/letters.html")),
+        ("letter_preview.html", include_str!("../templates/letter_preview.html")),
     ] {
         env.add_template(name, src).unwrap();
     }
@@ -7713,6 +8486,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/compliance/{id}/reopen", post(compliance_reopen))
         .route("/compliance/{id}/edit", post(compliance_edit))
         .route("/compliance/{id}/delete", post(compliance_delete))
+        .route("/documents", get(documents_list).post(document_create))
+        .route("/documents/{id}/file", get(document_file))
+        .route("/documents/{id}/edit", post(document_edit))
+        .route("/documents/{id}/delete", post(document_delete))
+        .route("/contractors", get(contractors_list).post(contractor_create))
+        .route("/contractors/{id}/edit", post(contractor_edit))
+        .route("/contractors/{id}/delete", post(contractor_delete))
+        .route("/letters", get(letters_get))
+        .route("/letters/preview", post(letters_preview))
         .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES))
         .with_state(app);
 

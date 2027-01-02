@@ -196,3 +196,23 @@ walk-ins or phone calls (e.g. an uncovered pool suction port).
   `daily_summary` / `monthly_report` now include issue stats.
 - **Security:** login required for all issue pages and `/issue-att/{id}`; only images (non-SVG)
   and PDFs are accepted and served with `X-Content-Type-Options: nosniff`; delete is admin-only.
+
+
+## JMB Workspace — Phase 1 & 2
+
+Beyond mail and issues, the app is the JMB committee workspace:
+
+- **Dashboard** (`/home`): counts, next meeting, due/overdue actions, compliance deadlines,
+  urgent issues, documents expiring and contractor contracts/insurance expiring.
+- **Meetings** (`/meetings`): committee/AGM/EGM, agenda, attendees, resolutions, minutes, status;
+  action items per meeting.
+- **Actions** (`/actions`): owners, priority, due date, status; linked to meetings; filters and
+  "My actions".
+- **Compliance calendar** (`/compliance`): statutory/operational deadlines with recurrence
+  (recurring items auto-advance when marked done) and overdue tracking.
+- **Documents** (`/documents`): metadata + PDF/Office/image/zip uploads (max 25 MB, auth-only
+  download), categories, expiry/renewal date warnings (60 days).
+- **Contractors** (`/contractors`): directory, contract start/end, fee, insurance expiry,
+  active flag, >12-month contract warning (s21(3) SMA 2013).
+- **Letters & notices** (`/letters`): BM templates (committee/AGM/EGM notice, arrears reminder,
+  by-law enforcement, circular), JMB letterhead and printable/Save-as-PDF preview.
