@@ -1,0 +1,121 @@
+{% extends "shell_base.html" %}
+{% block title %}Actions — Embayu JMB{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="page-head">
+    <div><div class="kicker">JMB Workspace</div><h1 class="page-title">Actions</h1></div>
+  </div>
+
+  <details class="panel add-panel" id="new">
+    <summary>＋ Add action</summary>
+    <form method="post" action="/actions" class="ws-form">
+      <input type="hidden" name="back" value="/actions">
+      <label for="a-title">Action <span class="req">*</span></label>
+      <input id="a-title" type="text" name="title" required maxlength="480" placeholder="e.g. Follow up pool contractor for suction grate quotation">
+      <div class="form-grid grid-3">
+        <div>
+          <label for="a-owner">Owner</label>
+          <input id="a-owner" type="text" name="owner" maxlength="160" placeholder="JMB member or contractor">
+        </div>
+        <div>
+          <label for="a-due">Due date</label>
+          <input id="a-due" type="date" name="due_date">
+        </div>
+        <div>
+          <label for="a-prio">Priority</label>
+          <select id="a-prio" name="priority">
+            {% for p in priorities %}<option value="{{ p.key }}" {% if p.key == 'normal' %}selected{% endif %}>{{ p.label }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+      <label for="a-detail">Details</label>
+      <textarea id="a-detail" name="detail" rows="2" placeholder="Optional details"></textarea>
+      <div class="form-actions"><button type="submit" class="btn ok">Add action</button></div>
+    </form>
+  </details>
+
+  <div class="issue-filterbar">
+    <div class="issue-tabs">
+      <a class="chip {% if status_sel == 'active' %}on{% endif %}" href="/actions?status=active{% if only_mine %}&mine=1{% endif %}{% if q %}&q={{ q|urlq }}{% endif %}">Active ({{ active_count }})</a>
+      <a class="chip {% if status_sel == 'open' %}on{% endif %}" href="/actions?status=open{% if only_mine %}&mine=1{% endif %}{% if q %}&q={{ q|urlq }}{% endif %}">Open</a>
+      <a class="chip {% if status_sel == 'in_progress' %}on{% endif %}" href="/actions?status=in_progress{% if only_mine %}&mine=1{% endif %}{% if q %}&q={{ q|urlq }}{% endif %}">In progress</a>
+      <a class="chip {% if status_sel == 'overdue' %}on{% endif %}" href="/actions?status=overdue{% if only_mine %}&mine=1{% endif %}{% if q %}&q={{ q|urlq }}{% endif %}">Overdue ({{ late_count }})</a>
+      <a class="chip {% if status_sel == 'done' %}on{% endif %}" href="/actions?status=done{% if only_mine %}&mine=1{% endif %}{% if q %}&q={{ q|urlq }}{% endif %}">Done ({{ done_count }})</a>
+      <a class="chip {% if status_sel == 'all' %}on{% endif %}" href="/actions?status=all{% if only_mine %}&mine=1{% endif %}{% if q %}&q={{ q|urlq }}{% endif %}">All</a>
+      <a class="chip {% if only_mine %}mine on{% endif %}" href="/actions?status={{ status_sel }}{% if not only_mine %}&mine=1{% endif %}{% if q %}&q={{ q|urlq }}{% endif %}">My actions ({{ mine_count }})</a>
+    </div>
+  </div>
+  {% if q %}<div class="issue-meta-line">Search: “{{ q }}”</div>{% endif %}
+
+  <div class="panel action-panel">
+    {% for a in actions %}
+    <div class="action-item {% if a.status == 'done' or a.status == 'cancelled' %}is-done{% endif %}">
+      <div class="action-head">
+        <span class="issue-prio-dot p-{{ a.priority_class }}" title="{{ a.priority_label }}"></span>
+        <div class="action-main">
+          <div class="action-title">{{ a.title }}</div>
+          {% if a.detail %}<div class="action-detail">{{ a.detail }}</div>{% endif %}
+          <div class="action-meta">
+            <span>{% if a.owner %}{{ a.owner }}{% else %}Unassigned{% endif %}</span>
+            {% if a.is_mine %}<span class="you-tag">you</span>{% endif %}
+            {% if a.has_due %}<span class="{% if a.late %}issue-late{% endif %}">{{ a.due_text }}{% if a.late_text %} · {{ a.late_text }}{% endif %}</span>{% endif %}
+            {% if a.meeting_title %}<a class="meta-link" href="/meetings/{{ a.meeting_id }}">Meeting: {{ a.meeting_title }}</a>{% endif %}
+            {% if a.issue_id %}<a class="meta-link" href="/issues/{{ a.issue_id }}">Issue #{{ a.issue_id }}</a>{% endif %}
+            <span class="iss-pill p-{{ a.priority_class }}">{{ a.priority_label }}</span>
+          </div>
+        </div>
+        <div class="action-side">
+          <span class="iss-pill {{ a.status_class }}">{{ a.status_label }}</span>
+          <form method="post" action="/actions/{{ a.id }}/status" class="inline-status">
+            <input type="hidden" name="back" value="/actions?status={{ status_sel }}{% if only_mine %}&mine=1{% endif %}{% if q %}&q={{ q|urlq }}{% endif %}">
+            <select name="status" onchange="this.form.requestSubmit()" aria-label="Update status">
+              <option value="open" {% if a.status == 'open' %}selected{% endif %}>Open</option>
+              <option value="in_progress" {% if a.status == 'in_progress' %}selected{% endif %}>In progress</option>
+              <option value="done" {% if a.status == 'done' %}selected{% endif %}>Done</option>
+              <option value="cancelled" {% if a.status == 'cancelled' %}selected{% endif %}>Cancelled</option>
+            </select>
+          </form>
+        </div>
+      </div>
+      <details class="row-edit">
+        <summary>Edit</summary>
+        <form method="post" action="/actions/{{ a.id }}/edit" class="ws-form compact">
+          <input type="hidden" name="back" value="/actions?status={{ status_sel }}{% if only_mine %}&mine=1{% endif %}{% if q %}&q={{ q|urlq }}{% endif %}">
+          <label>Action</label>
+          <input type="text" name="title" value="{{ a.title }}" required maxlength="480">
+          <div class="form-grid grid-3">
+            <div><label>Owner</label><input type="text" name="owner" value="{{ a.owner }}" maxlength="160"></div>
+            <div><label>Due date</label><input type="date" name="due_date" value="{{ a.due_input }}"></div>
+            <div>
+              <label>Priority</label>
+              <select name="priority">
+                <option value="high" {% if a.priority == 'high' %}selected{% endif %}>High</option>
+                <option value="normal" {% if a.priority == 'normal' %}selected{% endif %}>Normal</option>
+                <option value="low" {% if a.priority == 'low' %}selected{% endif %}>Low</option>
+              </select>
+            </div>
+          </div>
+          <label>Status</label>
+          <select name="status">
+            <option value="open" {% if a.status == 'open' %}selected{% endif %}>Open</option>
+            <option value="in_progress" {% if a.status == 'in_progress' %}selected{% endif %}>In progress</option>
+            <option value="done" {% if a.status == 'done' %}selected{% endif %}>Done</option>
+            <option value="cancelled" {% if a.status == 'cancelled' %}selected{% endif %}>Cancelled</option>
+          </select>
+          <label>Details</label>
+          <textarea name="detail" rows="2">{{ a.detail }}</textarea>
+          <div class="form-actions"><button type="submit" class="btn small ok">Save</button></div>
+        </form>
+        {% if user_is_admin %}
+        <form method="post" action="/actions/{{ a.id }}/delete" data-confirm="Delete this action?" class="del-form">
+          <input type="hidden" name="back" value="/actions?status={{ status_sel }}{% if only_mine %}&mine=1{% endif %}">
+          <button type="submit" class="btn small danger">Delete action</button>
+        </form>
+        {% endif %}
+      </details>
+    </div>
+    {% endfor %}
+    {% if actions|length == 0 %}<div class="empty">No actions match this filter.</div>{% endif %}
+  </div>
+</div>
+{% endblock %}

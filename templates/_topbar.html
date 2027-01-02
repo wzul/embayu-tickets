@@ -2,7 +2,7 @@
   <button type="button" class="icon-btn" id="drawer-toggle" aria-label="Open or close menu" aria-controls="drawer" aria-expanded="true">
     <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
   </button>
-  <a class="brand" href="/" aria-label="Embayu Condominium">
+  <a class="brand" href="/home" aria-label="Embayu Condominium">
       <svg class="embayu-mark" viewBox="0 0 64 64" role="img" aria-hidden="true" focusable="false">
         <rect x="5" y="24" width="14" height="26" rx="1.4" fill="#3b5a74"/>
         <rect x="22" y="12" width="15" height="38" rx="1.4" fill="#3b5a74"/>
@@ -13,18 +13,21 @@
       </svg>
       <span class="embayu-wm" aria-label="EMBAYU CONDOMINIUM"><b>EMBAYU</b><i> CONDOMINIUM</i></span>
   </a>
-  <form class="topsearch" method="get" action="{{ search_action|default('/') }}" autocomplete="off">
-    {% if f %}<input type="hidden" name="f" value="{{ f }}">{% endif %}
-    {% if from %}<input type="hidden" name="from" value="{{ from }}">{% endif %}
-    {% if to %}<input type="hidden" name="to" value="{{ to }}">{% endif %}
-    {% if tag_sel %}<input type="hidden" name="tag" value="{{ tag_sel }}">{% endif %}
-    {% if sel %}<input type="hidden" name="sel" value="{{ sel }}">{% endif %}
-    {% if active == 'issues' %}
-    {% if status_sel is defined and status_sel %}<input type="hidden" name="status" value="{{ status_sel }}">{% endif %}
-    {% if priority_sel is defined and priority_sel and priority_sel != 'all' %}<input type="hidden" name="priority" value="{{ priority_sel }}">{% endif %}
-    {% endif %}
-    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input id="search-input" type="search" name="q" value="{{ q }}" placeholder="{{ search_placeholder|default('Search emails…') }}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-bwignore="true" data-1p-ignore="true" data-lpignore="true" aria-label="Search emails">
-  </form>
+  {% if not hide_search %}
+    <form class="topsearch" method="get" action="{{ search_action|default('/') }}" autocomplete="off">
+      {% if f %}<input type="hidden" name="f" value="{{ f }}">{% endif %}
+      {% if from %}<input type="hidden" name="from" value="{{ from }}">{% endif %}
+      {% if to %}<input type="hidden" name="to" value="{{ to }}">{% endif %}
+      {% if tag_sel %}<input type="hidden" name="tag" value="{{ tag_sel }}">{% endif %}
+      {% if sel %}<input type="hidden" name="sel" value="{{ sel }}">{% endif %}
+      {% if active == 'issues' %}
+      {% if status_sel is defined and status_sel %}<input type="hidden" name="status" value="{{ status_sel }}">{% endif %}
+      {% if priority_sel is defined and priority_sel and priority_sel != 'all' %}<input type="hidden" name="priority" value="{{ priority_sel }}">{% endif %}
+      {% endif %}
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="search-input" type="search" name="q" value="{{ q }}" placeholder="{{ search_placeholder|default('Search emails…') }}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-bwignore="true" data-1p-ignore="true" data-lpignore="true" aria-label="Search emails">
+    </form>
+  {% endif %}
+  <span class="topbar-title">{{ topbar_title|default('') }}</span>
   <a class="avatar-btn" href="/account" title="{{ user_name }} — account settings" aria-label="Account settings">{{ user_name[:1]|upper }}</a>
 </header>

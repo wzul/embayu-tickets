@@ -1,0 +1,84 @@
+{% extends "shell_base.html" %}
+{% block title %}Meetings — Embayu JMB{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="page-head">
+    <div><div class="kicker">JMB Workspace</div><h1 class="page-title">Meetings</h1></div>
+  </div>
+
+  <details class="panel add-panel" id="new" {% if upcoming|length == 0 and past|length == 0 %}open{% endif %}>
+    <summary>＋ Schedule a meeting</summary>
+    <form method="post" action="/meetings" class="ws-form">
+      <label for="m-title">Title <span class="req">*</span></label>
+      <input id="m-title" type="text" name="title" required maxlength="240" placeholder="e.g. JMB Committee Meeting — January 2027">
+      <div class="form-grid grid-3">
+        <div>
+          <label for="m-kind">Type</label>
+          <select id="m-kind" name="kind">
+            <option value="committee">Committee meeting</option>
+            <option value="agm">AGM</option>
+            <option value="egm">EGM</option>
+          </select>
+        </div>
+        <div>
+          <label for="m-date">Date <span class="req">*</span></label>
+          <input id="m-date" type="date" name="meeting_date" value="{{ today_input }}" required>
+        </div>
+        <div>
+          <label for="m-time">Time</label>
+          <input id="m-time" type="text" name="meeting_time" maxlength="20" placeholder="e.g. 8:30 pm">
+        </div>
+      </div>
+      <div class="form-grid">
+        <div>
+          <label for="m-loc">Location</label>
+          <input id="m-loc" type="text" name="location" maxlength="255" placeholder="e.g. Bilik Mesyuarat / Zoom">
+        </div>
+        <div>
+          <label for="m-status">Status</label>
+          <select id="m-status" name="status">
+            <option value="planned">Planned</option>
+            <option value="confirmed">Confirmed</option>
+            <option value="completed">Completed</option>
+          </select>
+        </div>
+      </div>
+      <label for="m-agenda">Agenda</label>
+      <textarea id="m-agenda" name="agenda" rows="4" placeholder="1. Confirmation of previous minutes&#10;2. …"></textarea>
+      <div class="form-actions"><button type="submit" class="btn ok">Create meeting</button></div>
+    </form>
+  </details>
+
+  <div class="panel">
+    <div class="panel-head"><div class="kicker">Upcoming</div><span class="panel-count">{{ upcoming|length }}</span></div>
+    {% for m in upcoming %}
+    <a class="simple-row" href="/meetings/{{ m.id }}">
+      <div class="meeting-cal"><b>{{ m.date_input[8:10] }}</b><span>{{ m.date_text[3:6] }}</span></div>
+      <div class="mid">
+        <div class="who">{{ m.title }}</div>
+        <div class="subj">{{ m.kind_label }}{% if m.time_text %} · {{ m.time_text }}{% endif %}{% if m.location %} · {{ m.location }}{% endif %}</div>
+        <div class="meta">{{ m.date_text }}{% if m.total_actions > 0 %} · {{ m.open_actions }} open action{% if m.open_actions != 1 %}s{% endif %} ({{ m.total_actions }} total){% endif %}</div>
+      </div>
+      <div class="right"><span class="iss-pill {{ m.status_class }}">{{ m.status_label }}</span></div>
+    </a>
+    {% endfor %}
+    {% if upcoming|length == 0 %}<div class="empty">No upcoming meetings.</div>{% endif %}
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><div class="kicker">Past meetings</div><span class="panel-count">{{ past|length }}</span></div>
+    {% for m in past %}
+    <a class="simple-row" href="/meetings/{{ m.id }}">
+      <div class="meeting-cal"><b>{{ m.date_input[8:10] }}</b><span>{{ m.date_text[3:6] }}</span></div>
+      <div class="mid">
+        <div class="who">{{ m.title }}</div>
+        <div class="subj">{{ m.kind_label }}{% if m.location %} · {{ m.location }}{% endif %}</div>
+        <div class="meta">{{ m.date_text }}{% if m.minutes %} · minutes saved{% endif %}</div>
+      </div>
+      <div class="right"><span class="iss-pill {{ m.status_class }}">{{ m.status_label }}</span></div>
+    </a>
+    {% endfor %}
+    {% if past|length == 0 %}<div class="empty">No past meetings yet.</div>{% endif %}
+  </div>
+</div>
+{% endblock %}

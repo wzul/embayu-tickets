@@ -1,0 +1,116 @@
+{% extends "shell_base.html" %}
+{% block title %}Workspace — Embayu JMB{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="page-head">
+    <div>
+      <div class="kicker">JMB Workspace · {{ today_long }}</div>
+      <h1 class="page-title">Hi, {{ user_name }}</h1>
+    </div>
+    <div class="ws-quick">
+      <a class="btn small ok" href="/meetings#new">＋ Meeting</a>
+      <a class="btn small ghost" href="/actions#new">＋ Action</a>
+      <a class="btn small ghost" href="/compliance#new">＋ Compliance</a>
+    </div>
+  </div>
+
+  <div class="stat-grid">
+    <a class="stat" href="/?f=wait"><div class="v">{{ open_count }}</div><div class="l">unanswered mail</div>{% if late_count > 0 %}<div class="stat-sub late">{{ late_count }} overdue</div>{% endif %}</a>
+    <a class="stat" href="/issues"><div class="v">{{ issue_open + issue_progress + issue_waiting }}</div><div class="l">active issues</div>{% if issue_overdue > 0 %}<div class="stat-sub late">{{ issue_overdue }} overdue</div>{% endif %}</a>
+    <a class="stat" href="/actions"><div class="v">{{ actions_open }}</div><div class="l">open actions</div>{% if actions_late > 0 %}<div class="stat-sub late">{{ actions_late }} overdue</div>{% elif actions_mine > 0 %}<div class="stat-sub">{{ actions_mine }} assigned to you</div>{% endif %}</a>
+    <a class="stat" href="/compliance"><div class="v">{{ comp_pending }}</div><div class="l">compliance items</div>{% if comp_late > 0 %}<div class="stat-sub late">{{ comp_late }} overdue</div>{% elif comp_soon > 0 %}<div class="stat-sub">{{ comp_soon }} due in 30 days</div>{% endif %}</a>
+  </div>
+
+  <div class="ws-two">
+    <div class="panel">
+      <div class="panel-head">
+        <div class="kicker">Next meeting</div>
+        <a class="panel-link" href="/meetings">All meetings →</a>
+      </div>
+      {% if next_meeting %}
+      <a class="meeting-card" href="/meetings/{{ next_meeting.id }}">
+        <div class="meeting-date"><b>{{ next_meeting.date_text }}</b>{% if next_meeting.time_text %} · {{ next_meeting.time_text }}{% endif %}</div>
+        <div class="meeting-title">{{ next_meeting.title }}</div>
+        <div class="meeting-meta">
+          <span class="iss-pill {{ next_meeting.status_class }}">{{ next_meeting.status_label }}</span>
+          <span class="meta">{{ next_meeting.kind_label }}</span>
+          {% if next_meeting.location %}<span class="meta">· {{ next_meeting.location }}</span>{% endif %}
+        </div>
+      </a>
+      {% else %}
+      <div class="empty">No upcoming meeting. <a href="/meetings#new">Schedule one →</a></div>
+      {% endif %}
+      {% if past_meetings|length > 0 %}
+      <div class="ws-sub">Recent meetings</div>
+      {% for m in past_meetings %}
+      <a class="simple-row compact" href="/meetings/{{ m.id }}">
+        <div class="mid"><div class="who">{{ m.title }}</div><div class="subj">{{ m.date_text }} · {{ m.kind_label }}</div></div>
+        <div class="right"><span class="iss-pill {{ m.status_class }}">{{ m.status_label }}</span></div>
+      </a>
+      {% endfor %}
+      {% endif %}
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="kicker">Actions due soon &amp; overdue</div>
+        <a class="panel-link" href="/actions">All actions →</a>
+      </div>
+      {% for a in due_actions %}
+      <a class="simple-row compact" href="/actions?q={{ a.id }}">
+        <span class="issue-prio-dot p-{{ a.priority_class }}"></span>
+        <div class="mid">
+          <div class="who">{{ a.title }}</div>
+          <div class="subj">{% if a.owner %}{{ a.owner }}{% else %}Unassigned{% endif %}{% if a.meeting_title %} · {{ a.meeting_title }}{% endif %}</div>
+        </div>
+        <div class="right">
+          <div class="age {% if a.late %}late{% endif %}">{{ a.late_text }}</div>
+          <div class="meta">{{ a.due_text }}</div>
+        </div>
+      </a>
+      {% endfor %}
+      {% if due_actions|length == 0 %}<div class="empty">No actions due in the next 7 days.</div>{% endif %}
+    </div>
+  </div>
+
+  <div class="ws-two">
+    <div class="panel">
+      <div class="panel-head">
+        <div class="kicker">Compliance calendar</div>
+        <a class="panel-link" href="/compliance">All deadlines →</a>
+      </div>
+      {% for c in compliance_due %}
+      <div class="simple-row compact">
+        <div class="mid">
+          <div class="who">{{ c.title }}</div>
+          <div class="subj"><span class="iss-tag">{{ c.category_label }}</span> {{ c.due_text }}{% if c.owner %} · {{ c.owner }}{% endif %}</div>
+        </div>
+        <div class="right"><div class="age {% if c.late %}late{% endif %}">{{ c.late_text }}</div></div>
+      </div>
+      {% endfor %}
+      {% if compliance_due|length == 0 %}<div class="empty">No pending compliance deadlines. <a href="/compliance#new">Add one →</a></div>{% endif %}
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div class="kicker">Urgent &amp; overdue issues</div>
+        <a class="panel-link" href="/issues">All issues →</a>
+      </div>
+      {% for i in urgent_issues %}
+      <a class="simple-row compact" href="/issues/{{ i.id }}">
+        <div class="avatar pri-avatar p-{{ i.priority_class }}">!</div>
+        <div class="mid">
+          <div class="who">{{ i.title }}</div>
+          <div class="subj">{{ i.category }}{% if i.location %} · {{ i.location }}{% endif %}{% if i.assignee %} · {{ i.assignee }}{% endif %}</div>
+        </div>
+        <div class="right">
+          <span class="iss-pill p-{{ i.priority_class }}">{{ i.priority_label }}</span>
+          {% if i.late %}<div class="issue-late">{{ i.late_text }}</div>{% endif %}
+        </div>
+      </a>
+      {% endfor %}
+      {% if urgent_issues|length == 0 %}<div class="empty">No urgent or overdue issues.</div>{% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

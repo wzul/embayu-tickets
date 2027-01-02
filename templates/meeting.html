@@ -1,0 +1,157 @@
+{% extends "shell_base.html" %}
+{% block title %}{{ meeting.title }} — Embayu JMB{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="issue-back"><a href="/meetings">← Meetings</a></div>
+  <div class="page-head issue-head">
+    <div>
+      <div class="kicker">{{ meeting.kind_label }} · {{ meeting.date_text }}</div>
+      <h1 class="page-title">{{ meeting.title }}</h1>
+      <div class="issue-head-meta">
+        <span class="iss-pill {{ meeting.status_class }}">{{ meeting.status_label }}</span>
+        {% if meeting.time_text %}<span class="tag">{{ meeting.time_text }}</span>{% endif %}
+        {% if meeting.location %}<span class="meta">{{ meeting.location }}</span>{% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="issue-layout">
+    <div class="issue-main-col">
+      <div class="panel">
+        <div class="panel-head"><div class="kicker">Agenda</div></div>
+        {% if meeting.agenda %}<div class="ws-text"><!--email_off-->{{ meeting.agenda }}<!--/email_off--></div>{% else %}<div class="empty">No agenda saved yet. Use “Edit meeting” to add it.</div>{% endif %}
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><div class="kicker">Minutes</div></div>
+        {% if meeting.minutes %}<div class="ws-text"><!--email_off-->{{ meeting.minutes }}<!--/email_off--></div>{% else %}<div class="empty">No minutes saved yet.</div>{% endif %}
+        {% if meeting.resolutions %}
+        <div class="ws-sub">Resolutions</div>
+        <div class="ws-text"><!--email_off-->{{ meeting.resolutions }}<!--/email_off--></div>
+        {% endif %}
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="kicker">Action items from this meeting</div>
+          <span class="panel-count">{{ actions|length }}</span>
+        </div>
+        {% for a in actions %}
+        <div class="simple-row compact action-line">
+          <span class="issue-prio-dot p-{{ a.priority_class }}"></span>
+          <div class="mid">
+            <div class="who">{{ a.title }}</div>
+            <div class="subj">{% if a.owner %}{{ a.owner }}{% else %}Unassigned{% endif %}{% if a.has_due %} · {{ a.due_text }}{% endif %}</div>
+          </div>
+          <div class="right">
+            <span class="iss-pill {{ a.status_class }}">{{ a.status_label }}</span>
+            {% if a.late %}<div class="age late">{{ a.late_text }}</div>{% endif %}
+          </div>
+        </div>
+        {% endfor %}
+        {% if actions|length == 0 %}<div class="empty">No action items from this meeting yet.</div>{% endif %}
+
+        <details class="add-sub" id="add-action">
+          <summary>＋ Add action item</summary>
+          <form method="post" action="/actions" class="ws-form compact">
+            <input type="hidden" name="meeting_id" value="{{ meeting.id }}">
+            <input type="hidden" name="back" value="/meetings/{{ meeting.id }}">
+            <label for="ma-title">Action <span class="req">*</span></label>
+            <input id="ma-title" type="text" name="title" required maxlength="480" placeholder="e.g. Get 3 quotes for pool suction grate replacement">
+            <div class="form-grid grid-3">
+              <div>
+                <label for="ma-owner">Owner</label>
+                <input id="ma-owner" type="text" name="owner" maxlength="160" placeholder="JMB member or contractor">
+              </div>
+              <div>
+                <label for="ma-due">Due date</label>
+                <input id="ma-due" type="date" name="due_date">
+              </div>
+              <div>
+                <label for="ma-prio">Priority</label>
+                <select id="ma-prio" name="priority">
+                  {% for p in priorities %}<option value="{{ p.key }}" {% if p.key == 'normal' %}selected{% endif %}>{{ p.label }}</option>{% endfor %}
+                </select>
+              </div>
+            </div>
+            <label for="ma-detail">Details</label>
+            <textarea id="ma-detail" name="detail" rows="2" placeholder="Optional details"></textarea>
+            <div class="form-actions"><button type="submit" class="btn small ok">Add action</button></div>
+          </form>
+        </details>
+      </div>
+    </div>
+
+    <aside class="issue-side">
+      <div class="panel issue-info">
+        <div class="kicker">Meeting details</div>
+        <dl class="issue-dl">
+          <dt>Type</dt><dd>{{ meeting.kind_label }}</dd>
+          <dt>Date</dt><dd>{{ meeting.date_text }}{% if meeting.time_text %} · {{ meeting.time_text }}{% endif %}</dd>
+          <dt>Location</dt><dd>{% if meeting.location %}{{ meeting.location }}{% else %}—{% endif %}</dd>
+          <dt>Status</dt><dd><span class="iss-pill {{ meeting.status_class }}">{{ meeting.status_label }}</span></dd>
+          <dt>Attendees</dt><dd>{% if meeting.attendees %}{{ meeting.attendees }}{% else %}—{% endif %}</dd>
+          <dt>Created</dt><dd>{% if meeting.created_by_name %}{{ meeting.created_by_name }}{% else %}—{% endif %}</dd>
+          <dt>Updated</dt><dd>{{ meeting.updated_text }}</dd>
+        </dl>
+      </div>
+
+      <details class="panel issue-edit" {% if not meeting.minutes and meeting.agenda %}open{% endif %}>
+        <summary>Edit meeting</summary>
+        <form method="post" action="/meetings/{{ meeting.id }}/edit" class="ws-form compact">
+          <label for="e-title">Title</label>
+          <input id="e-title" type="text" name="title" value="{{ meeting.title }}" required maxlength="240">
+          <div class="form-grid">
+            <div>
+              <label for="e-kind">Type</label>
+              <select id="e-kind" name="kind">
+                <option value="committee" {% if meeting.kind == 'committee' %}selected{% endif %}>Committee meeting</option>
+                <option value="agm" {% if meeting.kind == 'agm' %}selected{% endif %}>AGM</option>
+                <option value="egm" {% if meeting.kind == 'egm' %}selected{% endif %}>EGM</option>
+              </select>
+            </div>
+            <div>
+              <label for="e-status">Status</label>
+              <select id="e-status" name="status">
+                <option value="planned" {% if meeting.status == 'planned' %}selected{% endif %}>Planned</option>
+                <option value="confirmed" {% if meeting.status == 'confirmed' %}selected{% endif %}>Confirmed</option>
+                <option value="completed" {% if meeting.status == 'completed' %}selected{% endif %}>Completed</option>
+                <option value="cancelled" {% if meeting.status == 'cancelled' %}selected{% endif %}>Cancelled</option>
+              </select>
+            </div>
+            <div>
+              <label for="e-date">Date</label>
+              <input id="e-date" type="date" name="meeting_date" value="{{ meeting.date_input }}" required>
+            </div>
+            <div>
+              <label for="e-time">Time</label>
+              <input id="e-time" type="text" name="meeting_time" value="{{ meeting.time_text }}" maxlength="20">
+            </div>
+          </div>
+          <label for="e-loc">Location</label>
+          <input id="e-loc" type="text" name="location" value="{{ meeting.location }}" maxlength="255">
+          <label for="e-att">Attendees</label>
+          <input id="e-att" type="text" name="attendees" value="{{ meeting.attendees }}" placeholder="Names separated by comma">
+          <label for="e-agenda">Agenda</label>
+          <textarea id="e-agenda" name="agenda" rows="4">{{ meeting.agenda }}</textarea>
+          <label for="e-res">Resolutions</label>
+          <textarea id="e-res" name="resolutions" rows="3" placeholder="Resolutions passed at this meeting">{{ meeting.resolutions }}</textarea>
+          <label for="e-min">Minutes</label>
+          <textarea id="e-min" name="minutes" rows="6" placeholder="Minutes of the meeting">{{ meeting.minutes }}</textarea>
+          <div class="form-actions"><button type="submit" class="btn small ok">Save meeting</button></div>
+        </form>
+      </details>
+
+      {% if user_is_admin %}
+      <details class="panel issue-edit danger-zone">
+        <summary>Delete meeting</summary>
+        <form method="post" action="/meetings/{{ meeting.id }}/delete" data-confirm="Delete this meeting? Linked actions will be kept but unlinked.">
+          <p class="hint">Linked action items stay in Actions but are no longer attached to a meeting.</p>
+          <button type="submit" class="btn small danger">Delete meeting</button>
+        </form>
+      </details>
+      {% endif %}
+    </aside>
+  </div>
+</div>
+{% endblock %}

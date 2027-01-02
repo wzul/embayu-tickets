@@ -1,0 +1,130 @@
+{% extends "shell_base.html" %}
+{% block title %}Compliance — Embayu JMB{% endblock %}
+{% block content %}
+<div class="content-inner">
+  <div class="page-head">
+    <div><div class="kicker">JMB Workspace</div><h1 class="page-title">Compliance calendar</h1></div>
+  </div>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="v">{{ pending_count }}</div><div class="l">pending items</div></div>
+    <div class="stat {% if overdue_count > 0 %}warn{% endif %}"><div class="v">{{ overdue_count }}</div><div class="l">overdue</div></div>
+    <div class="stat"><div class="v">{{ soon_count }}</div><div class="l">due in 30 days</div></div>
+  </div>
+
+  <details class="panel add-panel" id="new">
+    <summary>＋ Add deadline / compliance item</summary>
+    <form method="post" action="/compliance" class="ws-form">
+      <input type="hidden" name="back" value="/compliance">
+      <label for="c-title">What needs to be done <span class="req">*</span></label>
+      <input id="c-title" type="text" name="title" required maxlength="240" placeholder="e.g. File audited accounts with COB">
+      <div class="form-grid grid-3">
+        <div>
+          <label for="c-cat">Category</label>
+          <select id="c-cat" name="category">
+            {% for c in categories %}<option value="{{ c.key }}">{{ c.label }}</option>{% endfor %}
+          </select>
+        </div>
+        <div>
+          <label for="c-due">Due date <span class="req">*</span></label>
+          <input id="c-due" type="date" name="due_date" required>
+        </div>
+        <div>
+          <label for="c-rec">Repeats</label>
+          <select id="c-rec" name="recurrence">
+            {% for r in recurrences %}<option value="{{ r.key }}">{{ r.label }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="form-grid">
+        <div><label for="c-owner">Owner</label><input id="c-owner" type="text" name="owner" maxlength="160" placeholder="e.g. Secretary"></div>
+        <div><label for="c-notes">Notes</label><input id="c-notes" type="text" name="notes" placeholder="Optional note"></div>
+      </div>
+      <div class="form-actions"><button type="submit" class="btn ok">Add to calendar</button></div>
+    </form>
+  </details>
+
+  <div class="panel action-panel">
+    <div class="panel-head"><div class="kicker">Upcoming &amp; overdue</div><span class="panel-count">{{ pending_count }}</span></div>
+    {% for c in pending %}
+    <div class="comp-item {% if c.late %}is-late{% endif %}">
+      <div class="action-head">
+        <span class="issue-prio-dot {% if c.late %}p-urgent{% else %}p-normal{% endif %}"></span>
+        <div class="action-main">
+          <div class="action-title">{{ c.title }}</div>
+          <div class="action-meta">
+            <span class="iss-tag">{{ c.category_label }}</span>
+            <span>{{ c.due_text }}</span>
+            {% if c.late_text %}<span class="{% if c.late %}issue-late{% endif %}">{{ c.late_text }}</span>{% endif %}
+            {% if c.recurrence != 'none' %}<span>{{ c.recurrence_label }}</span>{% endif %}
+            {% if c.owner %}<span>{{ c.owner }}</span>{% endif %}
+          </div>
+          {% if c.notes %}<div class="action-detail">{{ c.notes }}</div>{% endif %}
+        </div>
+        <div class="action-side">
+          <form method="post" action="/compliance/{{ c.id }}/done">
+            <input type="hidden" name="back" value="/compliance">
+            <button type="submit" class="btn small ok">Mark done</button>
+          </form>
+        </div>
+      </div>
+      <details class="row-edit">
+        <summary>Edit</summary>
+        <form method="post" action="/compliance/{{ c.id }}/edit" class="ws-form compact">
+          <input type="hidden" name="back" value="/compliance">
+          <label>Item</label>
+          <input type="text" name="title" value="{{ c.title }}" required maxlength="240">
+          <div class="form-grid grid-3">
+            <div>
+              <label>Category</label>
+              <select name="category">
+                {% for cat in categories %}<option value="{{ cat.key }}" {% if cat.key == c.category %}selected{% endif %}>{{ cat.label }}</option>{% endfor %}
+              </select>
+            </div>
+            <div><label>Due date</label><input type="date" name="due_date" value="{{ c.due_input }}" required></div>
+            <div>
+              <label>Repeats</label>
+              <select name="recurrence">
+                {% for r in recurrences %}<option value="{{ r.key }}" {% if r.key == c.recurrence %}selected{% endif %}>{{ r.label }}</option>{% endfor %}
+              </select>
+            </div>
+          </div>
+          <div class="form-grid">
+            <div><label>Owner</label><input type="text" name="owner" value="{{ c.owner }}" maxlength="160"></div>
+            <div><label>Notes</label><input type="text" name="notes" value="{{ c.notes }}"></div>
+          </div>
+          <div class="form-actions"><button type="submit" class="btn small ok">Save</button></div>
+        </form>
+        {% if user_is_admin %}
+        <form method="post" action="/compliance/{{ c.id }}/delete" data-confirm="Delete this compliance item?" class="del-form">
+          <input type="hidden" name="back" value="/compliance">
+          <button type="submit" class="btn small danger">Delete item</button>
+        </form>
+        {% endif %}
+      </details>
+    </div>
+    {% endfor %}
+    {% if pending|length == 0 %}<div class="empty">No pending compliance items. Add AGM, audit, COB filing, insurance and contract deadlines above.</div>{% endif %}
+  </div>
+
+  {% if done|length > 0 %}
+  <details class="panel add-panel">
+    <summary>Completed ({{ done|length }})</summary>
+    {% for c in done %}
+    <div class="simple-row compact">
+      <div class="mid">
+        <div class="who">{{ c.title }}</div>
+        <div class="subj"><span class="iss-tag">{{ c.category_label }}</span> Due {{ c.due_text }}{% if c.done_text %} · done {{ c.done_text }}{% endif %}</div>
+      </div>
+      <div class="right">
+        <form method="post" action="/compliance/{{ c.id }}/reopen">
+          <input type="hidden" name="back" value="/compliance">
+          <button type="submit" class="btn small ghost">Reopen</button>
+        </form>
+      </div>
+    </div>
+    {% endfor %}
+  </details>
+  {% endif %}
+</div>
+{% endblock %}

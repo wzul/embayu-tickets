@@ -1783,6 +1783,15 @@ async fn shell_ctx(app: &App, user: &AuthUser, active: &str) -> serde_json::Valu
     let issue_overdue: i64 = ic.as_ref().map(|r| r.get("late_c")).unwrap_or(0);
     let search_action = if active.starts_with("issue") { "/issues" } else { "/" };
     let search_placeholder = if active.starts_with("issue") { "Search issues…" } else { "Search emails…" };
+    let hide_search = matches!(active, "home" | "meetings" | "actions" | "compliance");
+    let wc = sqlx::query("SELECT (SELECT COUNT(*) FROM actions WHERE status IN ('open','in_progress')) AS actions_c, (SELECT COUNT(*) FROM compliance_items WHERE status='pending' AND due_date < ?) AS comp_late_c")
+        .bind(&today_s)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let ws_actions_open: i64 = wc.as_ref().map(|r| r.get("actions_c")).unwrap_or(0);
+    let ws_compliance_late: i64 = wc.as_ref().map(|r| r.get("comp_late_c")).unwrap_or(0);
     let quick_7 = (today - chrono::Duration::days(6)).format("%Y-%m-%d").to_string();
     let quick_30 = (today - chrono::Duration::days(29)).format("%Y-%m-%d").to_string();
     serde_json::json!({
@@ -1816,6 +1825,16 @@ async fn shell_ctx(app: &App, user: &AuthUser, active: &str) -> serde_json::Valu
         "issue_overdue": issue_overdue,
         "search_action": search_action,
         "search_placeholder": search_placeholder,
+        "hide_search": hide_search,
+        "topbar_title": match active {
+            "home" => "Workspace",
+            "meetings" => "Meetings",
+            "actions" => "Actions",
+            "compliance" => "Compliance",
+            _ => "",
+        },
+        "ws_actions_open": ws_actions_open,
+        "ws_compliance_late": ws_compliance_late,
         "today_s": today_s,
     })
 }
@@ -4468,6 +4487,995 @@ async fn issue_attachment_download(
         .into_response()
 }
 
+
+// ---------------- JMB Workspace: meetings, actions, compliance, home ----------------
+
+fn fmt_date_long(d: chrono::NaiveDate) -> String {
+    d.format("%a, %d %b %Y").to_string()
+}
+
+fn meeting_kind_label(k: &str) -> &'static str {
+    match k {
+        "agm" => "AGM",
+        "egm" => "EGM",
+        _ => "Committee meeting",
+    }
+}
+
+fn meeting_status_label(s: &str) -> &'static str {
+    match s {
+        "confirmed" => "Confirmed",
+        "completed" => "Completed",
+        "cancelled" => "Cancelled",
+        _ => "Planned",
+    }
+}
+
+fn meeting_status_class(s: &str) -> &'static str {
+    match s {
+        "confirmed" => "st-progress",
+        "completed" => "st-resolved",
+        "cancelled" => "st-closed",
+        _ => "st-waiting",
+    }
+}
+
+fn action_status_label(s: &str) -> &'static str {
+    match s {
+        "in_progress" => "In progress",
+        "done" => "Done",
+        "cancelled" => "Cancelled",
+        _ => "Open",
+    }
+}
+
+fn action_status_class(s: &str) -> &'static str {
+    match s {
+        "in_progress" => "st-progress",
+        "done" => "st-resolved",
+        "cancelled" => "st-closed",
+        _ => "st-open",
+    }
+}
+
+fn compliance_cat_label(c: &str) -> &'static str {
+    match c {
+        "agm" => "AGM",
+        "audit" => "Audit",
+        "cob" => "COB filing",
+        "insurance" => "Insurance",
+        "contract" => "Contract",
+        "by_laws" => "By-laws",
+        "tax" => "Tax",
+        _ => "Other",
+    }
+}
+
+fn recurrence_label(r: &str) -> &'static str {
+    match r {
+        "monthly" => "Monthly",
+        "2months" => "Every 2 months",
+        "quarterly" => "Every 3 months",
+        "yearly" => "Yearly",
+        _ => "One-off",
+    }
+}
+
+fn next_due_date(d: chrono::NaiveDate, recurrence: &str) -> Option<chrono::NaiveDate> {
+    let months = match recurrence {
+        "monthly" => 1,
+        "2months" => 2,
+        "quarterly" => 3,
+        "yearly" => 12,
+        _ => return None,
+    };
+    d.checked_add_months(chrono::Months::new(months))
+}
+
+fn active_due_text(due: chrono::NaiveDate, today: chrono::NaiveDate) -> (bool, String) {
+    if due < today {
+        let n = (today - due).num_days();
+        (true, format!("Overdue {n} day{}", if n == 1 { "" } else { "s" }))
+    } else if due == today {
+        (false, "Due today".to_string())
+    } else {
+        let n = (due - today).num_days();
+        if n == 1 {
+            (false, "Due tomorrow".to_string())
+        } else {
+            (false, format!("Due in {n} days"))
+        }
+    }
+}
+
+#[derive(Serialize, Clone)]
+struct MeetingView {
+    id: i64,
+    title: String,
+    kind: String,
+    kind_label: String,
+    date_input: String,
+    date_text: String,
+    time_text: String,
+    location: String,
+    status: String,
+    status_label: String,
+    status_class: String,
+    agenda: String,
+    attendees: String,
+    resolutions: String,
+    minutes: String,
+    is_past: bool,
+    when_text: String,
+    created_by_name: String,
+    updated_text: String,
+    open_actions: i64,
+    total_actions: i64,
+}
+
+fn meeting_from_row(r: &sqlx::mysql::MySqlRow, today: chrono::NaiveDate) -> MeetingView {
+    let date: chrono::NaiveDate = r.get("meeting_date");
+    let status: String = r.get("status");
+    let kind: String = r.get("kind");
+    let updated: NaiveDateTime = r.get("updated_at");
+    let (_, due_txt) = active_due_text(date, today);
+    let when_text = if date < today && status != "completed" && status != "cancelled" {
+        format!("{} ({})", fmt_date_long(date), due_txt)
+    } else {
+        fmt_date_long(date)
+    };
+    MeetingView {
+        id: r.get("id"),
+        title: r.get("title"),
+        kind_label: meeting_kind_label(&kind).to_string(),
+        kind,
+        date_input: date.format("%Y-%m-%d").to_string(),
+        date_text: fmt_date_long(date),
+        time_text: r.get::<Option<String>, _>("meeting_time").unwrap_or_default(),
+        location: r.get::<Option<String>, _>("location").unwrap_or_default(),
+        status_label: meeting_status_label(&status).to_string(),
+        status_class: meeting_status_class(&status).to_string(),
+        status,
+        agenda: r.get::<Option<String>, _>("agenda").unwrap_or_default(),
+        attendees: r.get::<Option<String>, _>("attendees").unwrap_or_default(),
+        resolutions: r.get::<Option<String>, _>("resolutions").unwrap_or_default(),
+        minutes: r.get::<Option<String>, _>("minutes").unwrap_or_default(),
+        is_past: date < today,
+        when_text,
+        created_by_name: r.get::<Option<String>, _>("created_by_name").unwrap_or_default(),
+        updated_text: myt(updated).format("%d %b %Y, %H:%M").to_string(),
+        open_actions: 0,
+        total_actions: 0,
+    }
+}
+
+#[derive(Serialize, Clone)]
+struct ActionView {
+    id: i64,
+    title: String,
+    detail: String,
+    owner: String,
+    is_mine: bool,
+    priority: String,
+    priority_label: String,
+    priority_class: String,
+    status: String,
+    status_label: String,
+    status_class: String,
+    has_due: bool,
+    due_input: String,
+    due_text: String,
+    late: bool,
+    late_text: String,
+    meeting_id: Option<i64>,
+    meeting_title: Option<String>,
+    issue_id: Option<i64>,
+    created_text: String,
+    completed_text: String,
+}
+
+fn action_from_row(r: &sqlx::mysql::MySqlRow, today: chrono::NaiveDate, user_name: &str) -> ActionView {
+    let status: String = r.get("status");
+    let active = matches!(status.as_str(), "open" | "in_progress");
+    let due: Option<chrono::NaiveDate> = r.get("due_date");
+    let priority: String = r.get("priority");
+    let owner: String = r.get::<Option<String>, _>("owner").unwrap_or_default();
+    let created: NaiveDateTime = r.get("created_at");
+    let completed: Option<NaiveDateTime> = r.get("completed_at");
+    let mut late = false;
+    let mut late_text = String::new();
+    if let Some(d) = due {
+        if active {
+            let (l, t) = active_due_text(d, today);
+            late = l;
+            late_text = t;
+        }
+    }
+    ActionView {
+        id: r.get("id"),
+        title: r.get("title"),
+        detail: r.get::<Option<String>, _>("detail").unwrap_or_default(),
+        is_mine: !owner.is_empty() && owner.eq_ignore_ascii_case(user_name),
+        owner,
+        priority_label: issue_priority_label(&priority).to_string(),
+        priority_class: issue_priority_class(&priority).to_string(),
+        priority,
+        status_label: action_status_label(&status).to_string(),
+        status_class: action_status_class(&status).to_string(),
+        status,
+        has_due: due.is_some(),
+        due_input: due.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+        due_text: due.map(fmt_date_long).unwrap_or_default(),
+        late,
+        late_text,
+        meeting_id: r.get("meeting_id"),
+        meeting_title: r.get("meeting_title"),
+        issue_id: r.get("issue_id"),
+        created_text: myt(created).format("%d %b %Y").to_string(),
+        completed_text: completed.map(|c| myt(c).format("%d %b %Y").to_string()).unwrap_or_default(),
+    }
+}
+
+#[derive(Serialize, Clone)]
+struct ComplianceView {
+    id: i64,
+    title: String,
+    category: String,
+    category_label: String,
+    due_input: String,
+    due_text: String,
+    late: bool,
+    late_text: String,
+    days_text: String,
+    done: bool,
+    recurrence: String,
+    recurrence_label: String,
+    owner: String,
+    notes: String,
+    done_text: String,
+}
+
+fn compliance_from_row(r: &sqlx::mysql::MySqlRow, today: chrono::NaiveDate) -> ComplianceView {
+    let due: chrono::NaiveDate = r.get("due_date");
+    let status: String = r.get("status");
+    let done = status == "done";
+    let category: String = r.get("category");
+    let recurrence: String = r.get("recurrence");
+    let completed: Option<NaiveDateTime> = r.get("completed_at");
+    let mut late = false;
+    let mut late_text = String::new();
+    let mut days_text = String::new();
+    if !done {
+        let (l, t) = active_due_text(due, today);
+        late = l;
+        late_text = t.clone();
+        let n = (due - today).num_days();
+        if l {
+            days_text = format!("{} days overdue", -n);
+        } else if n > 7 {
+            days_text = format!("in {n} days");
+        } else {
+            days_text = t;
+        }
+    }
+    ComplianceView {
+        id: r.get("id"),
+        title: r.get("title"),
+        category_label: compliance_cat_label(&category).to_string(),
+        category,
+        due_input: due.format("%Y-%m-%d").to_string(),
+        due_text: fmt_date_long(due),
+        late,
+        late_text,
+        days_text,
+        done,
+        recurrence_label: recurrence_label(&recurrence).to_string(),
+        recurrence,
+        owner: r.get::<Option<String>, _>("owner").unwrap_or_default(),
+        notes: r.get::<Option<String>, _>("notes").unwrap_or_default(),
+        done_text: completed.map(|c| myt(c).format("%d %b %Y").to_string()).unwrap_or_default(),
+    }
+}
+
+async fn load_action_row(app: &App, id: i64) -> Option<sqlx::mysql::MySqlRow> {
+    sqlx::query(
+        "SELECT a.id, a.title, a.detail, a.owner, a.priority, a.status, a.due_date, a.meeting_id, a.issue_id, a.created_at, a.completed_at, m.title AS meeting_title FROM actions a LEFT JOIN meetings m ON m.id = a.meeting_id WHERE a.id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&app.db)
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn home_dashboard(State(app): State<App>, user: AuthUser) -> Response {
+    let today = today_myt();
+    let now = now_utc();
+    // next meeting + upcoming
+    let mrows = sqlx::query(
+        "SELECT id, title, kind, meeting_date, meeting_time, location, status, agenda, attendees, resolutions, minutes, created_by_name, created_at, updated_at FROM meetings WHERE status <> 'cancelled' AND meeting_date >= ? ORDER BY meeting_date ASC LIMIT 3",
+    )
+    .bind(today)
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let upcoming: Vec<MeetingView> = mrows.iter().map(|r| meeting_from_row(r, today)).collect();
+    let next_meeting = upcoming.first().cloned();
+    let past_rows = sqlx::query(
+        "SELECT id, title, kind, meeting_date, meeting_time, location, status, agenda, attendees, resolutions, minutes, created_by_name, created_at, updated_at FROM meetings WHERE status <> 'cancelled' AND meeting_date < ? ORDER BY meeting_date DESC LIMIT 3",
+    )
+    .bind(today)
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let past_meetings: Vec<MeetingView> = past_rows.iter().map(|r| meeting_from_row(r, today)).collect();
+
+    // action stats (user-specific + global)
+    let astats = sqlx::query(
+        "SELECT CAST(COALESCE(SUM(status IN ('open','in_progress')),0) AS SIGNED) AS open_c, CAST(COALESCE(SUM(status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date < ?),0) AS SIGNED) AS late_c, CAST(COALESCE(SUM(status = 'done'),0) AS SIGNED) AS done_c, CAST(COALESCE(SUM(status IN ('open','in_progress') AND LOWER(owner) = LOWER(?),0),0) AS SIGNED) AS mine_c FROM actions",
+    )
+    .bind(today)
+    .bind(&user.name)
+    .fetch_one(&app.db)
+    .await
+    .ok();
+    let actions_open: i64 = astats.as_ref().map(|r| r.get("open_c")).unwrap_or(0);
+    let actions_late: i64 = astats.as_ref().map(|r| r.get("late_c")).unwrap_or(0);
+    let actions_done: i64 = astats.as_ref().map(|r| r.get("done_c")).unwrap_or(0);
+    let actions_mine: i64 = astats.as_ref().map(|r| r.get("mine_c")).unwrap_or(0);
+
+    let arows = sqlx::query(
+        "SELECT a.id, a.title, a.detail, a.owner, a.priority, a.status, a.due_date, a.meeting_id, a.issue_id, a.created_at, a.completed_at, m.title AS meeting_title FROM actions a LEFT JOIN meetings m ON m.id = a.meeting_id WHERE a.status IN ('open','in_progress') AND a.due_date IS NOT NULL AND a.due_date <= ? ORDER BY a.due_date ASC, FIELD(a.priority,'high','normal','low') LIMIT 6",
+    )
+    .bind(today + chrono::Duration::days(7))
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let due_actions: Vec<ActionView> = arows.iter().map(|r| action_from_row(r, today, &user.name)).collect();
+
+    // compliance
+    let cstats = sqlx::query(
+        "SELECT CAST(COALESCE(SUM(status='pending'),0) AS SIGNED) AS pending_c, CAST(COALESCE(SUM(status='pending' AND due_date < ?),0) AS SIGNED) AS late_c, CAST(COALESCE(SUM(status='pending' AND due_date >= ? AND due_date <= ?),0) AS SIGNED) AS soon_c FROM compliance_items",
+    )
+    .bind(today)
+    .bind(today)
+    .bind(today + chrono::Duration::days(30))
+    .fetch_one(&app.db)
+    .await
+    .ok();
+    let comp_pending: i64 = cstats.as_ref().map(|r| r.get("pending_c")).unwrap_or(0);
+    let comp_late: i64 = cstats.as_ref().map(|r| r.get("late_c")).unwrap_or(0);
+    let comp_soon: i64 = cstats.as_ref().map(|r| r.get("soon_c")).unwrap_or(0);
+
+    let crows = sqlx::query(
+        "SELECT id, title, category, due_date, recurrence, status, owner, notes, completed_at FROM compliance_items WHERE status = 'pending' ORDER BY due_date ASC LIMIT 6",
+    )
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let compliance_due: Vec<ComplianceView> = crows.iter().map(|r| compliance_from_row(r, today)).collect();
+
+    // urgent/high/overdue issues
+    let irows = sqlx::query(
+        "SELECT id, title, description, category, location, priority, status, assignee, reporter_name, reporter_contact, due_date, created_by_name, created_at, updated_at FROM issues WHERE status NOT IN ('resolved','closed') AND (priority IN ('urgent','high') OR (due_date IS NOT NULL AND due_date < ?)) ORDER BY FIELD(priority,'urgent','high','normal','low'), (due_date IS NULL), due_date ASC, updated_at DESC LIMIT 5",
+    )
+    .bind(today)
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let urgent_issues: Vec<IssueCardView> = irows.iter().map(|r| issue_card_from_row(r, today)).collect();
+
+    let extra = context! {
+        today_long => fmt_date_long(today),
+        upcoming_meetings => upcoming,
+        next_meeting => next_meeting,
+        past_meetings => past_meetings,
+        actions_open => actions_open,
+        actions_late => actions_late,
+        actions_done => actions_done,
+        actions_mine => actions_mine,
+        due_actions => due_actions,
+        comp_pending => comp_pending,
+        comp_late => comp_late,
+        comp_soon => comp_soon,
+        compliance_due => compliance_due,
+        urgent_issues => urgent_issues,
+        user_name => user.name,
+        user_is_admin => user.is_admin,
+    };
+    render(&app, "home.html", page_ctx(&app, &user, "home", extra).await)
+}
+
+// ---------- Meetings ----------
+async fn meetings_list(State(app): State<App>, user: AuthUser) -> Response {
+    let today = today_myt();
+    let up_rows = sqlx::query(
+        "SELECT id, title, kind, meeting_date, meeting_time, location, status, agenda, attendees, resolutions, minutes, created_by_name, created_at, updated_at FROM meetings WHERE status <> 'cancelled' AND meeting_date >= ? ORDER BY meeting_date ASC LIMIT 50",
+    )
+    .bind(today)
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let mut upcoming: Vec<MeetingView> = Vec::new();
+    for r in &up_rows {
+        let mut v = meeting_from_row(r, today);
+        let counts = sqlx::query("SELECT CAST(COALESCE(SUM(status IN ('open','in_progress')),0) AS SIGNED) AS o, COUNT(*) AS t FROM actions WHERE meeting_id = ?")
+            .bind(v.id)
+            .fetch_one(&app.db)
+            .await
+            .ok();
+        v.open_actions = counts.as_ref().map(|c| c.get("o")).unwrap_or(0);
+        v.total_actions = counts.as_ref().map(|c| c.get("t")).unwrap_or(0);
+        upcoming.push(v);
+    }
+    let past_rows = sqlx::query(
+        "SELECT id, title, kind, meeting_date, meeting_time, location, status, agenda, attendees, resolutions, minutes, created_by_name, created_at, updated_at FROM meetings WHERE status = 'cancelled' OR meeting_date < ? ORDER BY meeting_date DESC LIMIT 50",
+    )
+    .bind(today)
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let past: Vec<MeetingView> = past_rows.iter().map(|r| meeting_from_row(r, today)).collect();
+    let extra = context! {
+        today_input => today.format("%Y-%m-%d").to_string(),
+        upcoming => upcoming,
+        past => past,
+        user_name => user.name,
+        user_is_admin => user.is_admin,
+    };
+    render(&app, "meetings.html", page_ctx(&app, &user, "meetings", extra).await)
+}
+
+#[derive(Deserialize)]
+struct MeetingForm {
+    title: String,
+    kind: String,
+    meeting_date: String,
+    meeting_time: Option<String>,
+    location: Option<String>,
+    status: String,
+    agenda: Option<String>,
+    attendees: Option<String>,
+    resolutions: Option<String>,
+    minutes: Option<String>,
+    back: Option<String>,
+}
+
+fn clean_back(b: Option<String>, fallback: &str) -> String {
+    match b {
+        Some(x) if x.starts_with('/') && !x.starts_with("//") => x,
+        _ => fallback.to_string(),
+    }
+}
+
+async fn meeting_create(State(app): State<App>, user: AuthUser, Form(f): Form<MeetingForm>) -> Response {
+    let title = f.title.trim().to_string();
+    let Some(date) = parse_day(&f.meeting_date) else {
+        return Redirect::to("/meetings?err=date").into_response();
+    };
+    if title.is_empty() {
+        return Redirect::to("/meetings?err=title").into_response();
+    }
+    let kind = match f.kind.trim() {
+        "agm" => "agm",
+        "egm" => "egm",
+        _ => "committee",
+    };
+    let status = match f.status.trim() {
+        "confirmed" => "confirmed",
+        "completed" => "completed",
+        "cancelled" => "cancelled",
+        _ => "planned",
+    };
+    let now = now_utc();
+    let res = sqlx::query(
+        "INSERT INTO meetings (title, kind, meeting_date, meeting_time, location, status, agenda, attendees, resolutions, minutes, created_by_email, created_by_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(if title.len() > 240 { &title[..240] } else { &title })
+    .bind(kind)
+    .bind(date)
+    .bind(f.meeting_time.unwrap_or_default().trim().to_string())
+    .bind(f.location.unwrap_or_default().trim().to_string())
+    .bind(status)
+    .bind(f.agenda.unwrap_or_default().trim().to_string())
+    .bind(f.attendees.unwrap_or_default().trim().to_string())
+    .bind(f.resolutions.unwrap_or_default().trim().to_string())
+    .bind(f.minutes.unwrap_or_default().trim().to_string())
+    .bind(&user.email)
+    .bind(&user.name)
+    .bind(now)
+    .bind(now)
+    .execute(&app.db)
+    .await;
+    match res {
+        Ok(r) => {
+            notify(&app, "workspace");
+            Redirect::to(&format!("/meetings/{}", r.last_insert_id())).into_response()
+        }
+        Err(e) => {
+            eprintln!("meeting create: {e:#}");
+            Redirect::to("/meetings?err=save").into_response()
+        }
+    }
+}
+
+async fn meeting_detail(State(app): State<App>, user: AuthUser, Path(id): Path<i64>) -> Response {
+    let today = today_myt();
+    let row = sqlx::query(
+        "SELECT id, title, kind, meeting_date, meeting_time, location, status, agenda, attendees, resolutions, minutes, created_by_name, created_at, updated_at FROM meetings WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&app.db)
+    .await
+    .ok()
+    .flatten();
+    let Some(row) = row else {
+        return (StatusCode::NOT_FOUND, "Meeting not found").into_response();
+    };
+    let meeting = meeting_from_row(&row, today);
+    let arows = sqlx::query(
+        "SELECT a.id, a.title, a.detail, a.owner, a.priority, a.status, a.due_date, a.meeting_id, a.issue_id, a.created_at, a.completed_at, m.title AS meeting_title FROM actions a LEFT JOIN meetings m ON m.id = a.meeting_id WHERE a.meeting_id = ? ORDER BY FIELD(a.status,'open','in_progress','done','cancelled'), (a.due_date IS NULL), a.due_date ASC, a.id ASC",
+    )
+    .bind(id)
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let actions: Vec<ActionView> = arows.iter().map(|r| action_from_row(r, today, &user.name)).collect();
+    let extra = context! {
+        meeting => meeting,
+        actions => actions,
+        today_input => today.format("%Y-%m-%d").to_string(),
+        priorities => [("high","High"),("normal","Normal"),("low","Low")].iter().map(|(k,l)| serde_json::json!({"key": k, "label": l})).collect::<Vec<_>>(),
+        user_name => user.name,
+        user_is_admin => user.is_admin,
+    };
+    render(&app, "meeting.html", page_ctx(&app, &user, "meetings", extra).await)
+}
+
+async fn meeting_update(State(app): State<App>, _user: AuthUser, Path(id): Path<i64>, Form(f): Form<MeetingForm>) -> Response {
+    let title = f.title.trim().to_string();
+    let Some(date) = parse_day(&f.meeting_date) else {
+        return Redirect::to(&format!("/meetings/{id}?err=date")).into_response();
+    };
+    if title.is_empty() {
+        return Redirect::to(&format!("/meetings/{id}?err=title")).into_response();
+    }
+    let kind = match f.kind.trim() { "agm" => "agm", "egm" => "egm", _ => "committee" };
+    let status = match f.status.trim() {
+        "confirmed" => "confirmed",
+        "completed" => "completed",
+        "cancelled" => "cancelled",
+        _ => "planned",
+    };
+    let _ = sqlx::query(
+        "UPDATE meetings SET title = ?, kind = ?, meeting_date = ?, meeting_time = ?, location = ?, status = ?, agenda = ?, attendees = ?, resolutions = ?, minutes = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(if title.len() > 240 { &title[..240] } else { &title })
+    .bind(kind)
+    .bind(date)
+    .bind(f.meeting_time.unwrap_or_default().trim().to_string())
+    .bind(f.location.unwrap_or_default().trim().to_string())
+    .bind(status)
+    .bind(f.agenda.unwrap_or_default().trim().to_string())
+    .bind(f.attendees.unwrap_or_default().trim().to_string())
+    .bind(f.resolutions.unwrap_or_default().trim().to_string())
+    .bind(f.minutes.unwrap_or_default().trim().to_string())
+    .bind(now_utc())
+    .bind(id)
+    .execute(&app.db)
+    .await;
+    notify(&app, "workspace");
+    Redirect::to(&format!("/meetings/{id}")).into_response()
+}
+
+async fn meeting_delete(State(app): State<App>, user: AuthUser, Path(id): Path<i64>) -> Response {
+    if !user.is_admin {
+        return (StatusCode::FORBIDDEN, "Only the admin can delete meetings.").into_response();
+    }
+    let _ = sqlx::query("UPDATE actions SET meeting_id = NULL WHERE meeting_id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM meetings WHERE id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    notify(&app, "workspace");
+    Redirect::to("/meetings").into_response()
+}
+
+// ---------- Actions ----------
+#[derive(Deserialize)]
+struct ActionListQuery {
+    status: Option<String>,
+    mine: Option<String>,
+    q: Option<String>,
+}
+
+async fn actions_list(
+    State(app): State<App>,
+    user: AuthUser,
+    Query(q): Query<ActionListQuery>,
+) -> Response {
+    let today = today_myt();
+    let status = q.status.unwrap_or_else(|| "active".into());
+    let only_mine = q.mine.as_deref() == Some("1");
+    let qtext = q.q.unwrap_or_default().trim().to_string();
+    let mut qb = sqlx::QueryBuilder::<sqlx::MySql>::new(
+        "SELECT a.id, a.title, a.detail, a.owner, a.priority, a.status, a.due_date, a.meeting_id, a.issue_id, a.created_at, a.completed_at, m.title AS meeting_title FROM actions a LEFT JOIN meetings m ON m.id = a.meeting_id WHERE 1 = 1",
+    );
+    match status.as_str() {
+        "all" => {}
+        "open" => { qb.push(" AND a.status = 'open'"); }
+        "in_progress" => { qb.push(" AND a.status = 'in_progress'"); }
+        "done" => { qb.push(" AND a.status = 'done'"); }
+        "cancelled" => { qb.push(" AND a.status = 'cancelled'"); }
+        "overdue" => {
+            qb.push(" AND a.status IN ('open','in_progress') AND a.due_date IS NOT NULL AND a.due_date < ").push_bind(today);
+        }
+        _ => { qb.push(" AND a.status IN ('open','in_progress')"); }
+    }
+    if only_mine {
+        qb.push(" AND LOWER(a.owner) = LOWER(").push_bind(&user.name).push(")");
+    }
+    if !qtext.is_empty() {
+        let like = format!("%{qtext}%");
+        qb.push(" AND (a.title LIKE ").push_bind(like.clone())
+            .push(" OR a.detail LIKE ").push_bind(like.clone())
+            .push(" OR a.owner LIKE ").push_bind(like.clone())
+            .push(" OR CAST(a.id AS CHAR) = ").push_bind(qtext.trim_start_matches('#').to_string())
+            .push(")");
+    }
+    qb.push(" ORDER BY FIELD(a.status, 'open', 'in_progress', 'done', 'cancelled'), (a.due_date IS NULL), a.due_date ASC, FIELD(a.priority, 'high','normal','low'), a.id DESC LIMIT 300");
+    let rows = qb.build().fetch_all(&app.db).await.unwrap_or_default();
+    let items: Vec<ActionView> = rows.iter().map(|r| action_from_row(r, today, &user.name)).collect();
+    let stats = sqlx::query(
+        "SELECT CAST(COALESCE(SUM(status IN ('open','in_progress')),0) AS SIGNED) AS active_c, CAST(COALESCE(SUM(status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date < ?),0) AS SIGNED) AS late_c, CAST(COALESCE(SUM(status='done'),0) AS SIGNED) AS done_c, CAST(COALESCE(SUM(status IN ('open','in_progress') AND LOWER(owner) = LOWER(?)),0) AS SIGNED) AS mine_c FROM actions",
+    )
+    .bind(today)
+    .bind(&user.name)
+    .fetch_one(&app.db)
+    .await
+    .ok();
+    let active_count: i64 = stats.as_ref().map(|r| r.get("active_c")).unwrap_or(0);
+    let late_count: i64 = stats.as_ref().map(|r| r.get("late_c")).unwrap_or(0);
+    let done_count: i64 = stats.as_ref().map(|r| r.get("done_c")).unwrap_or(0);
+    let mine_count: i64 = stats.as_ref().map(|r| r.get("mine_c")).unwrap_or(0);
+    let extra = context! {
+        actions => items,
+        status_sel => status,
+        only_mine => only_mine,
+        q => qtext,
+        active_count => active_count,
+        late_count => late_count,
+        done_count => done_count,
+        mine_count => mine_count,
+        today_input => today.format("%Y-%m-%d").to_string(),
+        priorities => [("high","High"),("normal","Normal"),("low","Low")].iter().map(|(k,l)| serde_json::json!({"key": k, "label": l})).collect::<Vec<_>>(),
+        user_name => user.name,
+        user_is_admin => user.is_admin,
+    };
+    render(&app, "actions.html", page_ctx(&app, &user, "actions", extra).await)
+}
+
+#[derive(Deserialize)]
+struct ActionForm {
+    title: String,
+    detail: Option<String>,
+    owner: Option<String>,
+    priority: Option<String>,
+    status: Option<String>,
+    due_date: Option<String>,
+    meeting_id: Option<i64>,
+    issue_id: Option<i64>,
+    back: Option<String>,
+}
+
+async fn action_create(State(app): State<App>, user: AuthUser, Form(f): Form<ActionForm>) -> Response {
+    let title = f.title.trim().to_string();
+    let back = clean_back(f.back, "/actions");
+    if title.is_empty() {
+        return Redirect::to(&back).into_response();
+    }
+    let priority = match f.priority.as_deref().unwrap_or("normal") {
+        "high" => "high",
+        "low" => "low",
+        _ => "normal",
+    };
+    let due = f.due_date.as_deref().and_then(parse_day);
+    let now = now_utc();
+    let _ = sqlx::query(
+        "INSERT INTO actions (title, detail, owner, priority, status, due_date, meeting_id, issue_id, created_by_email, created_by_name, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(if title.len() > 480 { &title[..480] } else { &title })
+    .bind(f.detail.unwrap_or_default().trim().to_string())
+    .bind(f.owner.unwrap_or_default().trim().to_string())
+    .bind(priority)
+    .bind(due)
+    .bind(f.meeting_id.filter(|x| *x > 0))
+    .bind(f.issue_id.filter(|x| *x > 0))
+    .bind(&user.email)
+    .bind(&user.name)
+    .bind(now)
+    .bind(now)
+    .execute(&app.db)
+    .await;
+    notify(&app, "workspace");
+    Redirect::to(&back).into_response()
+}
+
+#[derive(Deserialize)]
+struct SimpleStatusForm {
+    status: Option<String>,
+    back: Option<String>,
+}
+
+async fn action_status(State(app): State<App>, _user: AuthUser, Path(id): Path<i64>, Form(f): Form<SimpleStatusForm>) -> Response {
+    let back = clean_back(f.back, "/actions");
+    let status = match f.status.as_deref().unwrap_or("open") {
+        "in_progress" => "in_progress",
+        "done" => "done",
+        "cancelled" => "cancelled",
+        _ => "open",
+    };
+    let now = now_utc();
+    let _ = if status == "done" {
+        sqlx::query("UPDATE actions SET status = ?, completed_at = ?, updated_at = ? WHERE id = ?")
+            .bind(status).bind(now).bind(now).bind(id).execute(&app.db).await
+    } else {
+        sqlx::query("UPDATE actions SET status = ?, completed_at = NULL, updated_at = ? WHERE id = ?")
+            .bind(status).bind(now).bind(id).execute(&app.db).await
+    };
+    notify(&app, "workspace");
+    Redirect::to(&back).into_response()
+}
+
+async fn action_edit(State(app): State<App>, _user: AuthUser, Path(id): Path<i64>, Form(f): Form<ActionForm>) -> Response {
+    let back = clean_back(f.back, "/actions");
+    let title = f.title.trim().to_string();
+    if title.is_empty() {
+        return Redirect::to(&back).into_response();
+    }
+    let priority = match f.priority.as_deref().unwrap_or("normal") {
+        "high" => "high",
+        "low" => "low",
+        _ => "normal",
+    };
+    let status = match f.status.as_deref().unwrap_or("open") {
+        "in_progress" => "in_progress",
+        "done" => "done",
+        "cancelled" => "cancelled",
+        _ => "open",
+    };
+    let due = f.due_date.as_deref().and_then(parse_day);
+    let now = now_utc();
+    let _ = sqlx::query(
+        "UPDATE actions SET title = ?, detail = ?, owner = ?, priority = ?, status = ?, due_date = ?, completed_at = CASE WHEN ? = 'done' THEN COALESCE(completed_at, ?) ELSE NULL END, updated_at = ? WHERE id = ?",
+    )
+    .bind(if title.len() > 480 { &title[..480] } else { &title })
+    .bind(f.detail.unwrap_or_default().trim().to_string())
+    .bind(f.owner.unwrap_or_default().trim().to_string())
+    .bind(priority)
+    .bind(status)
+    .bind(due)
+    .bind(status)
+    .bind(now)
+    .bind(now)
+    .bind(id)
+    .execute(&app.db)
+    .await;
+    notify(&app, "workspace");
+    Redirect::to(&back).into_response()
+}
+
+async fn action_delete(State(app): State<App>, user: AuthUser, Path(id): Path<i64>, Form(f): Form<SimpleStatusForm>) -> Response {
+    if !user.is_admin {
+        return (StatusCode::FORBIDDEN, "Only the admin can delete actions.").into_response();
+    }
+    let _ = sqlx::query("DELETE FROM actions WHERE id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    notify(&app, "workspace");
+    Redirect::to(&clean_back(f.back, "/actions")).into_response()
+}
+
+// ---------- Compliance ----------
+async fn compliance_list(State(app): State<App>, user: AuthUser) -> Response {
+    let today = today_myt();
+    let rows = sqlx::query(
+        "SELECT id, title, category, due_date, recurrence, status, owner, notes, completed_at FROM compliance_items WHERE status = 'pending' ORDER BY due_date ASC, id ASC",
+    )
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let pending: Vec<ComplianceView> = rows.iter().map(|r| compliance_from_row(r, today)).collect();
+    let drows = sqlx::query(
+        "SELECT id, title, category, due_date, recurrence, status, owner, notes, completed_at FROM compliance_items WHERE status = 'done' ORDER BY completed_at DESC, due_date DESC LIMIT 30",
+    )
+    .fetch_all(&app.db)
+    .await
+    .unwrap_or_default();
+    let done: Vec<ComplianceView> = drows.iter().map(|r| compliance_from_row(r, today)).collect();
+    let overdue = pending.iter().filter(|c| c.late).count();
+    let soon = pending.iter().filter(|c| !c.late && (chrono::NaiveDate::parse_from_str(&c.due_input, "%Y-%m-%d").ok().map(|d| (d - today).num_days() <= 30).unwrap_or(false))).count();
+    let extra = context! {
+        pending => pending,
+        done => done,
+        pending_count => pending.len(),
+        overdue_count => overdue,
+        soon_count => soon,
+        today_input => today.format("%Y-%m-%d").to_string(),
+        categories => [("agm","AGM"),("audit","Audit"),("cob","COB filing"),("insurance","Insurance"),("contract","Contract"),("by_laws","By-laws"),("tax","Tax"),("other","Other")].iter().map(|(k,l)| serde_json::json!({"key": k, "label": l})).collect::<Vec<_>>(),
+        recurrences => [("none","One-off"),("2months","Every 2 months"),("monthly","Monthly"),("quarterly","Every 3 months"),("yearly","Yearly")].iter().map(|(k,l)| serde_json::json!({"key": k, "label": l})).collect::<Vec<_>>(),
+        user_name => user.name,
+        user_is_admin => user.is_admin,
+    };
+    render(&app, "compliance.html", page_ctx(&app, &user, "compliance", extra).await)
+}
+
+#[derive(Deserialize)]
+struct ComplianceForm {
+    title: String,
+    category: Option<String>,
+    due_date: String,
+    recurrence: Option<String>,
+    owner: Option<String>,
+    notes: Option<String>,
+    back: Option<String>,
+}
+
+fn clean_compliance_cat(c: Option<&str>) -> &'static str {
+    match c.unwrap_or("other") {
+        "agm" => "agm",
+        "audit" => "audit",
+        "cob" => "cob",
+        "insurance" => "insurance",
+        "contract" => "contract",
+        "by_laws" => "by_laws",
+        "tax" => "tax",
+        _ => "other",
+    }
+}
+
+fn clean_recurrence(r: Option<&str>) -> &'static str {
+    match r.unwrap_or("none") {
+        "monthly" => "monthly",
+        "2months" => "2months",
+        "quarterly" => "quarterly",
+        "yearly" => "yearly",
+        _ => "none",
+    }
+}
+
+async fn compliance_create(State(app): State<App>, user: AuthUser, Form(f): Form<ComplianceForm>) -> Response {
+    let title = f.title.trim().to_string();
+    let back = clean_back(f.back, "/compliance");
+    let Some(due) = parse_day(&f.due_date) else {
+        return Redirect::to(&back).into_response();
+    };
+    if title.is_empty() {
+        return Redirect::to(&back).into_response();
+    }
+    let now = now_utc();
+    let _ = sqlx::query(
+        "INSERT INTO compliance_items (title, category, due_date, recurrence, status, owner, notes, created_by_email, created_by_name, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(if title.len() > 240 { &title[..240] } else { &title })
+    .bind(clean_compliance_cat(f.category.as_deref()))
+    .bind(due)
+    .bind(clean_recurrence(f.recurrence.as_deref()))
+    .bind(f.owner.unwrap_or_default().trim().to_string())
+    .bind(f.notes.unwrap_or_default().trim().to_string())
+    .bind(&user.email)
+    .bind(&user.name)
+    .bind(now)
+    .bind(now)
+    .execute(&app.db)
+    .await;
+    notify(&app, "workspace");
+    Redirect::to(&back).into_response()
+}
+
+async fn compliance_done(State(app): State<App>, _user: AuthUser, Path(id): Path<i64>, Form(f): Form<SimpleStatusForm>) -> Response {
+    let back = clean_back(f.back, "/compliance");
+    let row = sqlx::query("SELECT title, category, due_date, recurrence, owner, notes, status FROM compliance_items WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        return Redirect::to(&back).into_response();
+    };
+    let now = now_utc();
+    let _ = sqlx::query("UPDATE compliance_items SET status = 'done', completed_at = ?, updated_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(now)
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    let recurrence: String = row.get("recurrence");
+    if recurrence != "none" {
+        let due: chrono::NaiveDate = row.get("due_date");
+        let today = today_myt();
+        if let Some(mut next) = next_due_date(due, &recurrence) {
+            let mut guard = 0;
+            while next <= today && guard < 24 {
+                next = match next_due_date(next, &recurrence) {
+                    Some(n) => n,
+                    None => break,
+                };
+                guard += 1;
+            }
+            let _ = sqlx::query(
+                "INSERT INTO compliance_items (title, category, due_date, recurrence, status, owner, notes, created_by_email, created_by_name, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, NULL, 'auto', ?, ?)",
+            )
+            .bind(row.get::<String, _>("title"))
+            .bind(row.get::<String, _>("category"))
+            .bind(next)
+            .bind(&recurrence)
+            .bind(row.get::<Option<String>, _>("owner").unwrap_or_default())
+            .bind(row.get::<Option<String>, _>("notes").unwrap_or_default())
+            .bind(now)
+            .bind(now)
+            .execute(&app.db)
+            .await;
+        }
+    }
+    notify(&app, "workspace");
+    Redirect::to(&back).into_response()
+}
+
+async fn compliance_reopen(State(app): State<App>, _user: AuthUser, Path(id): Path<i64>, Form(f): Form<SimpleStatusForm>) -> Response {
+    let back = clean_back(f.back, "/compliance");
+    let _ = sqlx::query("UPDATE compliance_items SET status = 'pending', completed_at = NULL, updated_at = ? WHERE id = ?")
+        .bind(now_utc())
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    notify(&app, "workspace");
+    Redirect::to(&back).into_response()
+}
+
+async fn compliance_edit(State(app): State<App>, _user: AuthUser, Path(id): Path<i64>, Form(f): Form<ComplianceForm>) -> Response {
+    let back = clean_back(f.back, "/compliance");
+    let Some(due) = parse_day(&f.due_date) else {
+        return Redirect::to(&back).into_response();
+    };
+    let title = f.title.trim().to_string();
+    if title.is_empty() {
+        return Redirect::to(&back).into_response();
+    }
+    let _ = sqlx::query(
+        "UPDATE compliance_items SET title = ?, category = ?, due_date = ?, recurrence = ?, owner = ?, notes = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(if title.len() > 240 { &title[..240] } else { &title })
+    .bind(clean_compliance_cat(f.category.as_deref()))
+    .bind(due)
+    .bind(clean_recurrence(f.recurrence.as_deref()))
+    .bind(f.owner.unwrap_or_default().trim().to_string())
+    .bind(f.notes.unwrap_or_default().trim().to_string())
+    .bind(now_utc())
+    .bind(id)
+    .execute(&app.db)
+    .await;
+    notify(&app, "workspace");
+    Redirect::to(&back).into_response()
+}
+
+async fn compliance_delete(State(app): State<App>, user: AuthUser, Path(id): Path<i64>, Form(f): Form<SimpleStatusForm>) -> Response {
+    if !user.is_admin {
+        return (StatusCode::FORBIDDEN, "Only the admin can delete compliance items.").into_response();
+    }
+    let _ = sqlx::query("DELETE FROM compliance_items WHERE id = ?")
+        .bind(id)
+        .execute(&app.db)
+        .await;
+    notify(&app, "workspace");
+    Redirect::to(&clean_back(f.back, "/compliance")).into_response()
+}
+
 async fn static_css() -> Response {
     (
         [
@@ -6387,6 +7395,61 @@ async fn run_migrations(db: &MySqlPool) -> anyhow::Result<()> {
             KEY idx_issue_att_issue (issue_id),
             KEY idx_issue_att_update (update_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS meetings (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            title VARCHAR(255) NOT NULL,
+            kind ENUM('committee','agm','egm') NOT NULL DEFAULT 'committee',
+            meeting_date DATE NOT NULL,
+            meeting_time VARCHAR(20) NULL,
+            location VARCHAR(255) NULL,
+            status ENUM('planned','confirmed','completed','cancelled') NOT NULL DEFAULT 'planned',
+            agenda MEDIUMTEXT NULL,
+            attendees TEXT NULL,
+            resolutions MEDIUMTEXT NULL,
+            minutes MEDIUMTEXT NULL,
+            created_by_email VARCHAR(320) NULL,
+            created_by_name VARCHAR(120) NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL,
+            KEY idx_meetings_date (meeting_date),
+            KEY idx_meetings_status (status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS actions (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            title VARCHAR(500) NOT NULL,
+            detail TEXT NULL,
+            owner VARCHAR(160) NULL,
+            priority ENUM('high','normal','low') NOT NULL DEFAULT 'normal',
+            status ENUM('open','in_progress','done','cancelled') NOT NULL DEFAULT 'open',
+            due_date DATE NULL,
+            meeting_id BIGINT NULL,
+            issue_id BIGINT NULL,
+            created_by_email VARCHAR(320) NULL,
+            created_by_name VARCHAR(120) NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL,
+            completed_at DATETIME NULL,
+            KEY idx_actions_status (status),
+            KEY idx_actions_due (due_date),
+            KEY idx_actions_meeting (meeting_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+        "CREATE TABLE IF NOT EXISTS compliance_items (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            title VARCHAR(255) NOT NULL,
+            category ENUM('agm','audit','cob','insurance','contract','by_laws','tax','other') NOT NULL DEFAULT 'other',
+            due_date DATE NOT NULL,
+            recurrence ENUM('none','monthly','2months','quarterly','yearly') NOT NULL DEFAULT 'none',
+            status ENUM('pending','done') NOT NULL DEFAULT 'pending',
+            owner VARCHAR(160) NULL,
+            notes TEXT NULL,
+            created_by_email VARCHAR(320) NULL,
+            created_by_name VARCHAR(120) NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL,
+            completed_at DATETIME NULL,
+            KEY idx_compliance_due (due_date),
+            KEY idx_compliance_status (status)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
     ];
     for s in stmts {
         sqlx::query(s).execute(db).await?;
@@ -6522,6 +7585,11 @@ fn build_templates() -> Environment<'static> {
         ("issues.html", include_str!("../templates/issues.html")),
         ("issue_new.html", include_str!("../templates/issue_new.html")),
         ("issue.html", include_str!("../templates/issue.html")),
+        ("home.html", include_str!("../templates/home.html")),
+        ("meetings.html", include_str!("../templates/meetings.html")),
+        ("meeting.html", include_str!("../templates/meeting.html")),
+        ("actions.html", include_str!("../templates/actions.html")),
+        ("compliance.html", include_str!("../templates/compliance.html")),
     ] {
         env.add_template(name, src).unwrap();
     }
@@ -6631,6 +7699,23 @@ async fn main() -> anyhow::Result<()> {
         .route("/issues/{id}/edit", post(issue_edit))
         .route("/issues/{id}/delete", post(issue_delete))
         .route("/issue-att/{id}", get(issue_attachment_download))
+        .route("/home", get(home_dashboard))
+        .route("/meetings", get(meetings_list))
+        .route("/meetings", post(meeting_create))
+        .route("/meetings/{id}", get(meeting_detail))
+        .route("/meetings/{id}/edit", post(meeting_update))
+        .route("/meetings/{id}/delete", post(meeting_delete))
+        .route("/actions", get(actions_list))
+        .route("/actions", post(action_create))
+        .route("/actions/{id}/status", post(action_status))
+        .route("/actions/{id}/edit", post(action_edit))
+        .route("/actions/{id}/delete", post(action_delete))
+        .route("/compliance", get(compliance_list))
+        .route("/compliance", post(compliance_create))
+        .route("/compliance/{id}/done", post(compliance_done))
+        .route("/compliance/{id}/reopen", post(compliance_reopen))
+        .route("/compliance/{id}/edit", post(compliance_edit))
+        .route("/compliance/{id}/delete", post(compliance_delete))
         .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES))
         .with_state(app);
 
