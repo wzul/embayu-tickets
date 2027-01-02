@@ -815,3 +815,9 @@ a.stat{text-decoration:none;color:inherit;display:block}
   .action-side select{min-width:104px}
   .ws-form select,.ws-form textarea,.ws-form input[type=text],.ws-form input[type=date]{font-size:16px}
 }
+
+.stat-grid.three{grid-template-columns:repeat(3,1fr)}
+.add-panel>summary::after{content:"▾";margin-left:auto;font-size:10px;color:var(--muted)}
+.add-panel[open]>summary::after{transform:rotate(180deg)}
+.inline-status select{min-width:118px;font-weight:600}
+@media (max-width:700px){.stat-grid.three{grid-template-columns:repeat(3,1fr)}}

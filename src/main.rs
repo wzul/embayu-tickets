@@ -1828,9 +1828,6 @@ async fn shell_ctx(app: &App, user: &AuthUser, active: &str) -> serde_json::Valu
         "hide_search": hide_search,
         "topbar_title": match active {
             "home" => "Workspace",
-            "meetings" => "Meetings",
-            "actions" => "Actions",
-            "compliance" => "Compliance",
             _ => "",
         },
         "ws_actions_open": ws_actions_open,
@@ -2081,7 +2078,7 @@ struct LoginQuery {
 fn safe_next(n: &Option<String>) -> String {
     match n.as_deref() {
         Some(v) if v.starts_with('/') && !v.starts_with("//") => v.to_string(),
-        _ => "/".to_string(),
+        _ => "/home".to_string(),
     }
 }
 
@@ -4812,7 +4809,7 @@ async fn home_dashboard(State(app): State<App>, user: AuthUser) -> Response {
 
     // action stats (user-specific + global)
     let astats = sqlx::query(
-        "SELECT CAST(COALESCE(SUM(status IN ('open','in_progress')),0) AS SIGNED) AS open_c, CAST(COALESCE(SUM(status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date < ?),0) AS SIGNED) AS late_c, CAST(COALESCE(SUM(status = 'done'),0) AS SIGNED) AS done_c, CAST(COALESCE(SUM(status IN ('open','in_progress') AND LOWER(owner) = LOWER(?),0),0) AS SIGNED) AS mine_c FROM actions",
+        "SELECT (SELECT COUNT(*) FROM actions WHERE status IN ('open','in_progress')) AS open_c, (SELECT COUNT(*) FROM actions WHERE status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date < ?) AS late_c, (SELECT COUNT(*) FROM actions WHERE status = 'done') AS done_c, (SELECT COUNT(*) FROM actions WHERE status IN ('open','in_progress') AND LOWER(owner) = LOWER(?)) AS mine_c",
     )
     .bind(today)
     .bind(&user.name)
@@ -4835,7 +4832,7 @@ async fn home_dashboard(State(app): State<App>, user: AuthUser) -> Response {
 
     // compliance
     let cstats = sqlx::query(
-        "SELECT CAST(COALESCE(SUM(status='pending'),0) AS SIGNED) AS pending_c, CAST(COALESCE(SUM(status='pending' AND due_date < ?),0) AS SIGNED) AS late_c, CAST(COALESCE(SUM(status='pending' AND due_date >= ? AND due_date <= ?),0) AS SIGNED) AS soon_c FROM compliance_items",
+        "SELECT (SELECT COUNT(*) FROM compliance_items WHERE status = 'pending') AS pending_c, (SELECT COUNT(*) FROM compliance_items WHERE status = 'pending' AND due_date < ?) AS late_c, (SELECT COUNT(*) FROM compliance_items WHERE status = 'pending' AND due_date >= ? AND due_date <= ?) AS soon_c",
     )
     .bind(today)
     .bind(today)
@@ -5130,7 +5127,7 @@ async fn actions_list(
     let rows = qb.build().fetch_all(&app.db).await.unwrap_or_default();
     let items: Vec<ActionView> = rows.iter().map(|r| action_from_row(r, today, &user.name)).collect();
     let stats = sqlx::query(
-        "SELECT CAST(COALESCE(SUM(status IN ('open','in_progress')),0) AS SIGNED) AS active_c, CAST(COALESCE(SUM(status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date < ?),0) AS SIGNED) AS late_c, CAST(COALESCE(SUM(status='done'),0) AS SIGNED) AS done_c, CAST(COALESCE(SUM(status IN ('open','in_progress') AND LOWER(owner) = LOWER(?)),0) AS SIGNED) AS mine_c FROM actions",
+        "SELECT (SELECT COUNT(*) FROM actions WHERE status IN ('open','in_progress')) AS active_c, (SELECT COUNT(*) FROM actions WHERE status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date < ?) AS late_c, (SELECT COUNT(*) FROM actions WHERE status = 'done') AS done_c, (SELECT COUNT(*) FROM actions WHERE status IN ('open','in_progress') AND LOWER(owner) = LOWER(?)) AS mine_c",
     )
     .bind(today)
     .bind(&user.name)

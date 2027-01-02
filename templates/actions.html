@@ -65,7 +65,6 @@
           </div>
         </div>
         <div class="action-side">
-          <span class="iss-pill {{ a.status_class }}">{{ a.status_label }}</span>
           <form method="post" action="/actions/{{ a.id }}/status" class="inline-status">
             <input type="hidden" name="back" value="/actions?status={{ status_sel }}{% if only_mine %}&mine=1{% endif %}{% if q %}&q={{ q|urlq }}{% endif %}">
             <select name="status" onchange="this.form.requestSubmit()" aria-label="Update status">
